@@ -91,7 +91,7 @@ Rust specializes the probe loop for that backend.
 | `ClassicalFilter` | `classical` (default) | No | Flat bit array with the lowest measured false-positive rates. |
 | `AtomicFilter` | `atomic` | Yes | Flat bit array with atomic updates. |
 | `BlockedFilter` | `blocked` | No | 512-bit blocks for cache locality. |
-| `SimdBlockedFilter` | `simd` | No | The blocked layout with NEON or AVX2 acceleration when enabled. |
+| `SimdBlockedFilter` | `simd` | No | The blocked layout with an AVX2 kernel on x86_64 when enabled; the same code as `Blocked` elsewhere. |
 
 Every backend supports `insert(&self)`. `AtomicFilter` also implements
 `Sync`, so threads can share a reference to one filter.
@@ -119,8 +119,17 @@ or size the blocked filter more conservatively and measure the resulting rate.
 
 `SimdBlocked` selects its SIMD path at compile time. On x86_64, build with
 `RUSTFLAGS="-C target-cpu=native"` on an AVX2-capable machine, or use
-`RUSTFLAGS="-C target-feature=+avx2"` to target AVX2 explicitly. Builds
-without AVX2 use the scalar implementation. On aarch64, the backend uses NEON.
+`RUSTFLAGS="-C target-feature=+avx2"` to target AVX2 explicitly. Every other
+build, aarch64 included, runs the same scalar loops as `Blocked`: a NEON
+kernel was measured slower than those loops at every size, so there is no
+reason to pick `SimdBlocked` over `Blocked` off x86_64.
+
+On aarch64 Linux, `Atomic` inserts call an out-of-line helper for every
+probe unless the build enables LSE atomics, because Rust's default target
+does not assume them. Building with `RUSTFLAGS="-C target-feature=+lse"`
+(or `-C target-cpu=native` on any ARMv8.1+ CPU) inlines them, which made
+single-threaded `Atomic` inserts 4 to 6% faster in our measurements. Apple
+silicon targets already enable LSE.
 
 ## Feature matrix
 
@@ -217,43 +226,45 @@ measurement, so it mostly times a filter that is already full.
 
 | Size | Classical | Blocked  | SimdBlocked | fastbloom |
 |------|-----------|----------|-------------|-----------|
-| 10K  | 10.1      | **9.9**  | 11.4        | 10.3      |
-| 100K | **10.0**  | **10.0** | 11.6        | 10.4      |
-| 1M   | 11.3      | 11.0     | 12.0        | **10.9**  |
+| 10K  | 10.0      | 10.0     | **9.8**     | 10.3      |
+| 100K | 10.0      | **9.8**  | 10.0        | 10.4      |
+| 1M   | 10.8      | **10.5** | 11.0        | 10.9      |
 
 ### `insert` (ns/op)
 
 | Size | Classical | Blocked  | SimdBlocked | fastbloom |
 |------|-----------|----------|-------------|-----------|
-| 10K  | 9.9       | **9.7**  | 11.3        | 9.9       |
-| 100K | 10.0      | **9.7**  | 11.2        | 9.9       |
-| 1M   | 10.8      | 10.6     | 11.3        | **10.4**  |
-| 10M  | **11.7**  | 15.3     | 13.0        | 12.0      |
+| 10K  | 10.0      | **9.7**  | **9.7**     | 9.9       |
+| 100K | 9.9       | 9.9      | **9.8**     | 9.9       |
+| 1M   | 10.8      | 10.5     | 10.5        | **10.4**  |
+| 10M  | **11.6**  | 16.7     | 14.2        | 12.0      |
 
 ### `contains_present` (ns/op)
 
 | Size | Classical | Blocked  | SimdBlocked | fastbloom |
 |------|-----------|----------|-------------|-----------|
-| 10K  | 10.8      | **10.3** | 13.1        | 11.5      |
-| 100K | 10.4      | **10.2** | 13.2        | 11.6      |
-| 1M   | 11.3      | **10.8** | 13.2        | 12.1      |
-| 10M  | **14.1**  | 15.7     | 16.0        | **14.1**  |
+| 10K  | 10.9      | 10.4     | **10.2**    | 11.5      |
+| 100K | 10.4      | **10.2** | **10.2**    | 11.6      |
+| 1M   | 11.3      | **10.8** | 10.9        | 12.1      |
+| 10M  | 13.6      | **11.9** | 12.1        | 14.1      |
 
 ### `contains_absent` (ns/op)
 
 | Size | Classical | Blocked  | SimdBlocked | fastbloom |
 |------|-----------|----------|-------------|-----------|
-| 10K  | **9.2**   | 9.4      | 12.2        | 18.6      |
-| 100K | **9.1**   | 9.4      | 12.0        | 18.6      |
-| 1M   | 10.1      | **9.9**  | 11.8        | 22.6      |
-| 10M  | **11.3**  | 11.9     | 14.4        | 26.5      |
+| 10K  | **8.9**   | 9.0      | 9.0         | 18.6      |
+| 100K | **8.8**   | 9.0      | 9.0         | 18.6      |
+| 1M   | 10.0      | **9.7**  | 10.0        | 22.6      |
+| 10M  | 11.0      | **10.5** | 11.3        | 26.5      |
 
-On the M3 Max, `Classical` and `Blocked` were within about half a
-nanosecond of each other up to 1M items, and `Classical` led or tied every
-operation at 10M. Absent lookups took about half as long as fastbloom's at
-every size. Insertions were level with fastbloom. `SimdBlocked` trailed
-scalar `Blocked` by 1 to 3 ns except on 10M insertions; the SIMD results
-here are for NEON. See the
+On the M3 Max, `Blocked` and `SimdBlocked` were the fastest of the
+bouquet backends on most present-lookups and fills. The largest gap is at
+10M lookups, where `Blocked` takes about 12 ns against 13.6 ns for
+`Classical`. `Classical` leads absent lookups at 10K and 100K. Insertion at
+10M is the exception: `Blocked` takes 16.7 ns and is the slowest entry in
+the table. Absent lookups take at most half as long as fastbloom's at every
+size. `SimdBlocked` has no SIMD kernel on aarch64, so it runs the same
+scalar loops as `Blocked` and its numbers track it closely. See the
 [roadmap](https://github.com/klobucar/bouquet/blob/main/ROADMAP.md) for
 backend work in progress.
 

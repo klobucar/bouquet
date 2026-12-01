@@ -11,7 +11,8 @@ particular timeline.
 - `Blocked` — 512-bit cache-line-sized blocks. Aimed at the
   insert-at-large-size gap; on Apple silicon the measured win is within
   noise, and it costs 1.2–14× the false-positive rate depending on target.
-- `SimdBlocked` — `Blocked` with NEON / AVX2 hot-loop dispatch.
+- `SimdBlocked` — `Blocked` with an AVX2 hot loop on x86_64; the scalar
+  `Blocked` loops elsewhere.
 
 ## Backends
 
@@ -22,28 +23,27 @@ blocked filter. Combines the cache-locality win of `Blocked` with the
 threading model of `Atomic`. The hot path is a single `fetch_or` per word
 across the 8 words of the block.
 
-### NEON redesign for `SimdBlocked`
+### A NEON kernel for `SimdBlocked` that wins
 
-The NEON implementation used to run 2-2.5× slower than scalar `Blocked` on
-Apple silicon (M3 Max). The cause was the mask build: it wrote the mask to
-the stack one word at a time, and the vector loads that followed could not
-be store-forwarded from those writes. Building the mask in registers fixed
-that, and `SimdBlocked` now trails scalar `Blocked` by 1 to 3 ns per
-operation instead.
+`SimdBlocked` had a NEON kernel until it was measured against the scalar
+`Blocked` loops with hashing taken out (Linux aarch64, 64-byte lines):
+lookups took 7.8 ns against 4.1 ns in cache and about 40 ns against 25 ns on
+a 128 MiB filter. Building the 512-bit mask costs a compare-and-select per
+probe for each of the 8 words, roughly 60 instructions per item where a
+scalar lookup issues 7 loads, so fewer lookups overlap their cache misses.
+An earlier fix that moved the mask out of stack memory and into registers
+narrowed the gap but did not close it. aarch64 now runs the scalar loops.
 
-It still does not win, because the scalar path touches only the words its
-probes land in while the wide path loads and compares the whole block.
-Approaches left to evaluate:
+A replacement kernel has to beat those loops, not match them. Ideas:
 
 - Expand block size from 512 → 1024 bits (full Apple silicon cache line)
   so the wide load amortizes better. Trades a small FP-rate hit for
-  bigger blocks.
+  bigger blocks, and is a format change.
 - Vectorize the probe-derivation step itself (compute `k` indices in
   parallel as a vector). Plausible with NEON's variable-shift ops.
 
-Until one of these wins the type is not the recommended pick on aarch64.
-The AVX2 path shares the mask build but has not been benchmarked since the
-fix.
+The AVX2 path shares the mask build and has not been benchmarked since the
+in-register fix; it may have the same problem.
 
 ### AVX-512 path for `SimdBlocked`
 
