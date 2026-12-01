@@ -8,6 +8,23 @@ versions may break.
 
 ### Changed
 
+- `Blocked` and `SimdBlocked` allocate their bits 64-byte aligned. The
+  allocator only guaranteed 8-byte alignment (glibc returns 16 bytes past
+  a 64-byte boundary), so every 512-bit block straddled two cache lines and
+  each item touched two lines instead of the one the layout exists for.
+  With hashing taken out, inserts and lookups on a 128 MiB filter ran 6 to
+  10% faster on Linux aarch64; filters that fit in cache are unchanged. The
+  serialized form is unchanged.
+- `SimdBlocked` runs the scalar `Blocked` loops on every target except
+  x86_64 with AVX2. Its NEON kernel lost to those loops at every size
+  (lookups 7.8 ns against 4.1 ns in cache with hashing taken out), and
+  non-AVX2 x86_64 built the same full-block mask before testing it word by
+  word. Results are bit-identical to before.
+- The `concurrent_insert_4t` bench spawns its threads once per sample
+  instead of once per iteration, so it no longer times `thread::spawn`.
+  Results are not comparable with earlier runs.
+- README: on aarch64 Linux, building with `-C target-feature=+lse` makes
+  `Atomic` inserts 4 to 6% faster.
 - Dropped the `bincode` dev-dependency and its round-trip test. The crate
   is unmaintained (its 3.0.0 release is a deliberate compile error), and
   the postcard test covers the same non-self-describing code path. The

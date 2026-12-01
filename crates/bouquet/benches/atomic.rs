@@ -105,9 +105,19 @@ fn bench_single_threaded_contains(c: &mut Criterion) {
 
 /// Concurrent insert: four threads pushing into the same `&Filter<Atomic>`.
 /// Bench measures wall-clock to insert a fixed number of items per thread.
+///
+/// Threads are spawned once per criterion sample, not once per iteration:
+/// spawning and joining four threads costs a sizeable fraction of the
+/// ~100 µs of insert work in one iteration, so timing it would mostly
+/// measure `thread::spawn`. Each sample lines the workers up on a barrier,
+/// starts the clock when they are released, and stops it when the last one
+/// has run all `iters` rounds. Every round inserts fresh keys into the one
+/// filter, which is sized for 1M items; `Atomic` stores unconditionally, so
+/// the cost per insert does not depend on how full the filter is.
 fn bench_concurrent_insert(c: &mut Criterion) {
-    use std::sync::Arc;
+    use std::sync::Barrier;
     use std::thread;
+    use std::time::Instant;
 
     const PER_THREAD: u64 = 10_000;
     const THREADS: u64 = 4;
@@ -117,25 +127,30 @@ fn bench_concurrent_insert(c: &mut Criterion) {
 
     let n = 1_000_000usize;
     group.bench_with_input(BenchmarkId::new("atomic", "1M"), &n, |b, &n| {
-        b.iter_batched(
-            || Arc::new(make_atomic(n)),
-            |f| {
-                let handles: Vec<_> = (0..THREADS)
-                    .map(|t| {
-                        let f = Arc::clone(&f);
-                        thread::spawn(move || {
+        b.iter_custom(|iters| {
+            let f = make_atomic(n);
+            // Workers plus this thread, which starts the clock.
+            let start = Barrier::new(THREADS as usize + 1);
+            // `scope` joins every worker before it returns, so `elapsed`
+            // below covers the last insert.
+            let t0 = thread::scope(|s| {
+                for t in 0..THREADS {
+                    let (f, start) = (&f, &start);
+                    s.spawn(move || {
+                        start.wait();
+                        for round in 0..iters {
+                            let base = (t << 40) + round * PER_THREAD;
                             for i in 0..PER_THREAD {
-                                f.insert(&(t * 1_000_000 + i));
+                                f.insert(&(base + i));
                             }
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    h.join().unwrap();
+                        }
+                    });
                 }
-            },
-            criterion::BatchSize::SmallInput,
-        );
+                start.wait();
+                Instant::now()
+            });
+            t0.elapsed()
+        });
     });
     group.finish();
 }

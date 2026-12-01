@@ -1,16 +1,15 @@
 //! SIMD-accelerated blocked Bloom backend.
 //!
-//! Same indexing scheme as [`super::blocked::Blocked`] (512-bit
-//! cache-line-sized blocks, in-block double hashing), but the hot loop
-//! builds a single 512-bit "needs-set" mask scalar and then does the
+//! Same layout and probe sequence as [`super::blocked::Blocked`] (512-bit
+//! cache-line-sized blocks, independent in-block probes), so the two
+//! produce bit-identical filters. Where a vector kernel pays for itself the
+//! hot loop builds a single 512-bit "needs-set" mask and then does the
 //! load–test–store as wide vector ops:
 //!
-//! - **aarch64**: 4× 128-bit NEON registers per block. NEON is mandatory in
-//!   the ARMv8 spec, so it is selected unconditionally on this target.
 //! - **x86_64 with `target-feature=+avx2`** (or `target-cpu=native` on any
 //!   recent x86 chip): 2× 256-bit AVX2 registers per block.
-//! - **everywhere else**: forwards to the scalar [`super::blocked::Blocked`]
-//!   path.
+//! - **everywhere else, aarch64 included**: the scalar
+//!   [`super::blocked::Blocked`] probe loops, unchanged.
 //!
 //! The x86_64 path uses *compile-time* feature detection
 //! (`cfg(target_feature = "avx2")`) rather than runtime detection — that
@@ -18,6 +17,18 @@
 //! `cpuid` check. Users who want the AVX2 path should compile with
 //! `RUSTFLAGS="-C target-cpu=native"` or an explicit
 //! `RUSTFLAGS="-C target-feature=+avx2"`.
+//!
+//! ### Why aarch64 has no NEON kernel
+//!
+//! There was one, and it lost to the scalar loops at every size. Measured on
+//! a Linux aarch64 (64-byte line) host with hashing taken out, lookups ran
+//! 7.8 ns against 4.1 ns in cache and ~40 ns against ~25 ns on a 128 MiB
+//! filter. Building the mask costs a compare-and-select per probe for each of
+//! the 8 words, roughly 60 instructions per item where the scalar lookup
+//! issues 7 loads; the extra work fills the out-of-order window and fewer
+//! lookups overlap their cache misses. A future vector kernel has to beat
+//! the scalar [`super::blocked::Blocked`] lookup, not merely match it; see
+//! the roadmap.
 //!
 //! AVX-512 is intentionally not implemented yet — the frequency
 //! throttling story on Intel client CPUs is too messy for a library to
@@ -28,38 +39,34 @@
 //! With `k ≤ 7` and 8-lane blocks, building the OR-mask probe-by-probe in
 //! vector registers requires per-lane shifts that the SIMD ISAs of interest
 //! don't have a clean form for. Building the mask scalar (a `[u64; 8]`) and
-//! then doing one wide load + AND + compare + OR + store is simpler, and
-//! the actual *cost* is dominated by the cache line round trip, not the
-//! mask construction.
+//! then doing one wide load + AND + compare + OR + store is simpler. Whether
+//! it beats the scalar loops on x86_64 has not been re-measured since the
+//! mask build moved into registers.
 
-use alloc::{boxed::Box, vec};
-use core::cell::Cell;
-
-use super::blocked::{block_index, effective_k, BlockProbes, BLOCK_BITS};
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+use super::blocked::{block_index, BlockProbes};
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+use super::blocked::{check_probes, set_probes};
+use super::blocked::{effective_k, BlockWords, BLOCK_BITS};
 use super::{Backend, Layout};
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 const BLOCK_WORDS: usize = BLOCK_BITS / 64;
 
-/// SIMD blocked Bloom backend. Same memory layout as
-/// [`super::blocked::Blocked`]; faster hot loop on x86_64 (with AVX2) and
-/// aarch64.
+/// SIMD blocked Bloom backend. Same memory layout and results as
+/// [`super::blocked::Blocked`]; uses an AVX2 kernel on x86_64 built with
+/// AVX2 and the scalar loops everywhere else.
 #[derive(Debug)]
 pub struct SimdBlocked {
-    bits: Box<[Cell<u64>]>,
+    bits: BlockWords,
     num_bits: usize,
-    num_blocks: usize,
 }
 
 impl Clone for SimdBlocked {
     fn clone(&self) -> Self {
-        let mut copy = vec![Cell::new(0u64); self.bits.len()].into_boxed_slice();
-        for (dst, src) in copy.iter_mut().zip(self.bits.iter()) {
-            dst.set(src.get());
-        }
         Self {
-            bits: copy,
+            bits: self.bits.clone(),
             num_bits: self.num_bits,
-            num_blocks: self.num_blocks,
         }
     }
 }
@@ -69,6 +76,7 @@ impl Clone for SimdBlocked {
 /// Uses the same `BlockProbes` stream and the same `effective_k` clamp as
 /// the scalar [`super::blocked::Blocked`] loops, which is what keeps the two
 /// backends bit-for-bit identical.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline(always)]
 fn build_mask(hash: u64, k: u32) -> [u64; BLOCK_WORDS] {
     let mut probes = BlockProbes::new(hash);
@@ -107,13 +115,11 @@ impl Backend for SimdBlocked {
         // direct call with an arbitrary size cannot break the
         // `get_unchecked` invariant in the hot loops.
         let snapped = super::round_up_to(num_bits, BLOCK_BITS)?;
-        let num_blocks = snapped / BLOCK_BITS;
         let words = snapped / 64;
-        let bits = super::try_alloc_words(words, snapped, || Cell::new(0u64))?;
+        let bits = BlockWords::try_zeroed(words, snapped)?;
         Ok(Self {
-            bits: bits.into_boxed_slice(),
+            bits,
             num_bits: snapped,
-            num_blocks,
         })
     }
 
@@ -124,27 +130,43 @@ impl Backend for SimdBlocked {
 
     #[inline]
     fn set_item(&self, hash: u64, k: u32) -> bool {
-        let block = block_index(hash, self.num_blocks);
-        let word_offset = block * BLOCK_WORDS;
-        let mask = build_mask(hash, k);
-        // SAFETY: Cell<u64> is repr(transparent) over u64, so the slice
-        // is layout-compatible with [u64]. Interior mutability through
-        // Cell makes it sound to mutate via raw pointer with &self.
-        let block_ptr = unsafe { (self.bits.as_ptr() as *mut u64).add(word_offset) };
-        debug_assert!(word_offset + BLOCK_WORDS <= self.bits.len());
-
-        unsafe { dispatch_set(block_ptr, &mask) }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            let word_offset = block_index(hash, self.bits.num_blocks()) * BLOCK_WORDS;
+            let mask = build_mask(hash, k);
+            debug_assert!(word_offset + BLOCK_WORDS <= self.bits.len());
+            // SAFETY: Cell<u64> is repr(transparent) over u64, so the slice
+            // is layout-compatible with [u64]. Interior mutability through
+            // Cell makes it sound to mutate via raw pointer with &self.
+            // `block < bits.num_blocks()`, so the block's 8 words are in bounds.
+            unsafe {
+                let block_ptr = (self.bits.as_ptr() as *mut u64).add(word_offset);
+                avx2::set(block_ptr, &mask)
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        {
+            set_probes(&self.bits, hash, k)
+        }
     }
 
     #[inline]
     fn check_item(&self, hash: u64, k: u32) -> bool {
-        let block = block_index(hash, self.num_blocks);
-        let word_offset = block * BLOCK_WORDS;
-        let mask = build_mask(hash, k);
-        let block_ptr = unsafe { (self.bits.as_ptr() as *const u64).add(word_offset) };
-        debug_assert!(word_offset + BLOCK_WORDS <= self.bits.len());
-
-        unsafe { dispatch_check(block_ptr, &mask) }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            let word_offset = block_index(hash, self.bits.num_blocks()) * BLOCK_WORDS;
+            let mask = build_mask(hash, k);
+            debug_assert!(word_offset + BLOCK_WORDS <= self.bits.len());
+            // SAFETY: as in `set_item`, minus the writes.
+            unsafe {
+                let block_ptr = (self.bits.as_ptr() as *const u64).add(word_offset);
+                avx2::check(block_ptr, &mask)
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        {
+            check_probes(&self.bits, hash, k)
+        }
     }
 
     fn count_ones(&self) -> usize {
@@ -184,251 +206,16 @@ impl Backend for SimdBlocked {
 
     #[cfg(feature = "serde")]
     fn from_words(words: alloc::vec::Vec<u64>) -> Option<Self> {
-        if words.is_empty() || !words.len().is_multiple_of(BLOCK_WORDS) {
-            return None;
-        }
-        let num_bits = words.len() * 64;
-        let num_blocks = num_bits / BLOCK_BITS;
-        let bits: alloc::vec::Vec<Cell<u64>> = words.into_iter().map(Cell::new).collect();
+        let bits = BlockWords::from_words(&words)?;
         Some(Self {
-            bits: bits.into_boxed_slice(),
-            num_bits,
-            num_blocks,
+            bits,
+            num_bits: words.len() * 64,
         })
     }
 }
 
 // ---------------------------------------------------------------------------
-// Architecture dispatch
-// ---------------------------------------------------------------------------
-
-/// Selectors for the in-block hot path. One `dispatch_set` and one
-/// `dispatch_check` are compiled per target; an unused arch falls through
-/// to the scalar path.
-///
-/// # Safety
-///
-/// Every function in this section, and every arch backend it forwards to,
-/// shares one precondition: `block_ptr` must be valid for reads (and, for
-/// the `set` family, writes) of [`BLOCK_WORDS`] consecutive `u64` values,
-/// and properly aligned for `u64`.
-///
-/// `SimdBlocked` discharges this by construction: `with_capacity` rounds up
-/// to a whole number of blocks and floors at one, `from_words` rejects any
-/// word count that is not a multiple of `BLOCK_WORDS`, and the callers
-/// derive `word_offset` as `block * BLOCK_WORDS` with
-/// `block < num_blocks == bits.len() / BLOCK_WORDS`.
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn dispatch_set(block_ptr: *mut u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_set`.
-    unsafe { neon::set(block_ptr, mask) }
-}
-
-/// # Safety
-///
-/// See [`dispatch_set`].
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[inline]
-unsafe fn dispatch_set(block_ptr: *mut u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_set`.
-    unsafe { avx2::set(block_ptr, mask) }
-}
-
-/// # Safety
-///
-/// See [`dispatch_set`].
-#[cfg(not(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", target_feature = "avx2"),
-)))]
-#[inline]
-unsafe fn dispatch_set(block_ptr: *mut u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_set`.
-    unsafe { scalar::set(block_ptr, mask) }
-}
-
-/// # Safety
-///
-/// See [`dispatch_set`]; `block_ptr` need only be valid for reads.
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn dispatch_check(block_ptr: *const u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_check`.
-    unsafe { neon::check(block_ptr, mask) }
-}
-
-/// # Safety
-///
-/// See [`dispatch_check`].
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[inline]
-unsafe fn dispatch_check(block_ptr: *const u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_check`.
-    unsafe { avx2::check(block_ptr, mask) }
-}
-
-/// # Safety
-///
-/// See [`dispatch_check`].
-#[cfg(not(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", target_feature = "avx2"),
-)))]
-#[inline]
-unsafe fn dispatch_check(block_ptr: *const u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-    // SAFETY: precondition forwarded to the caller of `dispatch_check`.
-    unsafe { scalar::check(block_ptr, mask) }
-}
-
-// ---------------------------------------------------------------------------
-// Scalar fallback
-// ---------------------------------------------------------------------------
-
-#[cfg(not(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", target_feature = "avx2"),
-)))]
-mod scalar {
-    use super::BLOCK_WORDS;
-
-    /// # Safety
-    ///
-    /// `block_ptr` must be valid for reads and writes of [`BLOCK_WORDS`]
-    /// consecutive `u64`s and aligned for `u64`.
-    #[inline]
-    pub(super) unsafe fn set(block_ptr: *mut u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-        let mut all_set = true;
-        for i in 0..BLOCK_WORDS {
-            // SAFETY: `i < BLOCK_WORDS` and `mask` has exactly that length.
-            let m = unsafe { *mask.get_unchecked(i) };
-            if m == 0 {
-                continue;
-            }
-            // SAFETY: `i < BLOCK_WORDS`, and the caller guarantees
-            // `block_ptr` covers that many writable `u64`s.
-            unsafe {
-                let p = block_ptr.add(i);
-                let cur = *p;
-                if cur & m != m {
-                    all_set = false;
-                }
-                *p = cur | m;
-            }
-        }
-        all_set
-    }
-
-    /// # Safety
-    ///
-    /// `block_ptr` must be valid for reads of [`BLOCK_WORDS`] consecutive
-    /// `u64`s and aligned for `u64`.
-    #[inline]
-    pub(super) unsafe fn check(block_ptr: *const u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-        for i in 0..BLOCK_WORDS {
-            // SAFETY: `i < BLOCK_WORDS` and `mask` has exactly that length.
-            let m = unsafe { *mask.get_unchecked(i) };
-            if m == 0 {
-                continue;
-            }
-            // SAFETY: `i < BLOCK_WORDS`, and the caller guarantees
-            // `block_ptr` covers that many readable `u64`s.
-            let cur = unsafe { *block_ptr.add(i) };
-            if cur & m != m {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-// ---------------------------------------------------------------------------
-// aarch64 NEON
-// ---------------------------------------------------------------------------
-
-#[cfg(target_arch = "aarch64")]
-mod neon {
-    use super::BLOCK_WORDS;
-    use core::arch::aarch64::*;
-
-    /// # Safety
-    ///
-    /// `block_ptr` must be valid for reads and writes of [`BLOCK_WORDS`]
-    /// consecutive `u64`s and aligned for `u64`. NEON is mandatory in the
-    /// ARMv8 spec, so no target-feature check is needed on this target.
-    #[inline]
-    pub(super) unsafe fn set(block_ptr: *mut u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-        // SAFETY: `mask` is a `[u64; 8]`, so lanes 0..8 are in bounds; the
-        // caller guarantees `block_ptr` covers 8 readable+writable `u64`s.
-        // The intrinsics are unaligned loads/stores, so `u64` alignment is
-        // more than sufficient.
-        unsafe {
-            let mp = mask.as_ptr();
-            let m0 = vld1q_u64(mp);
-            let m1 = vld1q_u64(mp.add(2));
-            let m2 = vld1q_u64(mp.add(4));
-            let m3 = vld1q_u64(mp.add(6));
-
-            let b0 = vld1q_u64(block_ptr);
-            let b1 = vld1q_u64(block_ptr.add(2));
-            let b2 = vld1q_u64(block_ptr.add(4));
-            let b3 = vld1q_u64(block_ptr.add(6));
-
-            // (b & m) == m  per lane → all-1s if every required bit was set.
-            let eq0 = vceqq_u64(vandq_u64(b0, m0), m0);
-            let eq1 = vceqq_u64(vandq_u64(b1, m1), m1);
-            let eq2 = vceqq_u64(vandq_u64(b2, m2), m2);
-            let eq3 = vceqq_u64(vandq_u64(b3, m3), m3);
-
-            let combined = vandq_u64(vandq_u64(eq0, eq1), vandq_u64(eq2, eq3));
-            let lo = vgetq_lane_u64(combined, 0);
-            let hi = vgetq_lane_u64(combined, 1);
-            let all_set = (lo & hi) == u64::MAX;
-
-            // Always store the OR; if some bits weren't set we set them now.
-            vst1q_u64(block_ptr, vorrq_u64(b0, m0));
-            vst1q_u64(block_ptr.add(2), vorrq_u64(b1, m1));
-            vst1q_u64(block_ptr.add(4), vorrq_u64(b2, m2));
-            vst1q_u64(block_ptr.add(6), vorrq_u64(b3, m3));
-
-            all_set
-        }
-    }
-
-    /// # Safety
-    ///
-    /// `block_ptr` must be valid for reads of [`BLOCK_WORDS`] consecutive
-    /// `u64`s and aligned for `u64`.
-    #[inline]
-    pub(super) unsafe fn check(block_ptr: *const u64, mask: &[u64; BLOCK_WORDS]) -> bool {
-        // SAFETY: as in `set`, minus the stores.
-        unsafe {
-            let mp = mask.as_ptr();
-            let m0 = vld1q_u64(mp);
-            let m1 = vld1q_u64(mp.add(2));
-            let m2 = vld1q_u64(mp.add(4));
-            let m3 = vld1q_u64(mp.add(6));
-
-            let b0 = vld1q_u64(block_ptr);
-            let b1 = vld1q_u64(block_ptr.add(2));
-            let b2 = vld1q_u64(block_ptr.add(4));
-            let b3 = vld1q_u64(block_ptr.add(6));
-
-            let eq0 = vceqq_u64(vandq_u64(b0, m0), m0);
-            let eq1 = vceqq_u64(vandq_u64(b1, m1), m1);
-            let eq2 = vceqq_u64(vandq_u64(b2, m2), m2);
-            let eq3 = vceqq_u64(vandq_u64(b3, m3), m3);
-
-            let combined = vandq_u64(vandq_u64(eq0, eq1), vandq_u64(eq2, eq3));
-            let lo = vgetq_lane_u64(combined, 0);
-            let hi = vgetq_lane_u64(combined, 1);
-            (lo & hi) == u64::MAX
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// x86_64 AVX2
+// x86_64 AVX2 kernel
 // ---------------------------------------------------------------------------
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]

@@ -91,7 +91,7 @@ Rust specializes the probe loop for that backend.
 | `ClassicalFilter` | `classical` (default) | No | Flat bit array with the lowest measured false-positive rates. |
 | `AtomicFilter` | `atomic` | Yes | Flat bit array with atomic updates. |
 | `BlockedFilter` | `blocked` | No | 512-bit blocks for cache locality. |
-| `SimdBlockedFilter` | `simd` | No | The blocked layout with NEON or AVX2 acceleration when enabled. |
+| `SimdBlockedFilter` | `simd` | No | The blocked layout with an AVX2 kernel on x86_64 when enabled; the same code as `Blocked` elsewhere. |
 
 Every backend supports `insert(&self)`. `AtomicFilter` also implements
 `Sync`, so threads can share a reference to one filter.
@@ -119,8 +119,17 @@ or size the blocked filter more conservatively and measure the resulting rate.
 
 `SimdBlocked` selects its SIMD path at compile time. On x86_64, build with
 `RUSTFLAGS="-C target-cpu=native"` on an AVX2-capable machine, or use
-`RUSTFLAGS="-C target-feature=+avx2"` to target AVX2 explicitly. Builds
-without AVX2 use the scalar implementation. On aarch64, the backend uses NEON.
+`RUSTFLAGS="-C target-feature=+avx2"` to target AVX2 explicitly. Every other
+build, aarch64 included, runs the same scalar loops as `Blocked`: a NEON
+kernel was measured slower than those loops at every size, so there is no
+reason to pick `SimdBlocked` over `Blocked` off x86_64.
+
+On aarch64 Linux, `Atomic` inserts call an out-of-line helper for every
+probe unless the build enables LSE atomics, because Rust's default target
+does not assume them. Building with `RUSTFLAGS="-C target-feature=+lse"`
+(or `-C target-cpu=native` on any ARMv8.1+ CPU) inlines them, which made
+single-threaded `Atomic` inserts 4 to 6% faster in our measurements. Apple
+silicon targets already enable LSE.
 
 ## Feature matrix
 
@@ -251,9 +260,10 @@ measurement, so it mostly times a filter that is already full.
 On the M3 Max, `Classical` and `Blocked` were within about half a
 nanosecond of each other up to 1M items, and `Classical` led or tied every
 operation at 10M. Absent lookups took about half as long as fastbloom's at
-every size. Insertions were level with fastbloom. `SimdBlocked` trailed
-scalar `Blocked` by 1 to 3 ns except on 10M insertions; the SIMD results
-here are for NEON. See the
+every size. Insertions were level with fastbloom. The `SimdBlocked` column
+measures the old NEON kernel, which trailed scalar `Blocked` by 1 to 3 ns
+except on 10M insertions. That kernel has since been removed, and on
+aarch64 `SimdBlocked` now runs the `Blocked` code. See the
 [roadmap](https://github.com/klobucar/bouquet/blob/main/ROADMAP.md) for
 backend work in progress.
 

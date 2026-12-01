@@ -78,7 +78,7 @@
 //! cache line (128 B). Picked for x86 portability; even at half a line on
 //! Apple silicon, the locality dominates random scattered access.
 
-use alloc::{boxed::Box, vec};
+use alloc::boxed::Box;
 use core::cell::Cell;
 
 use super::{Backend, Layout};
@@ -96,6 +96,96 @@ const PROBES_PER_WORD: u32 = 64 / PROBE_BITS;
 /// Odd 64-bit constant (2^64 / φ), used to decorrelate successive mixing
 /// rounds.
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// One 512-bit block, aligned to 64 bytes.
+///
+/// The global allocator only promises the alignment of the element type, so
+/// a plain `Box<[Cell<u64>]>` lands wherever malloc puts it (16 mod 64 under
+/// glibc), and every 64-byte block then straddles two cache lines. That
+/// silently doubles the line traffic the blocked layout exists to avoid.
+/// Storing whole aligned blocks puts each block on exactly one 64-byte line
+/// (and inside one 128-byte line on Apple silicon).
+#[repr(C, align(64))]
+struct AlignedBlock([Cell<u64>; BLOCK_WORDS]);
+
+const _: () = assert!(core::mem::size_of::<AlignedBlock>() == BLOCK_WORDS * 8);
+
+/// Block-aligned word storage shared by both blocked backends. Derefs to
+/// the flat `[Cell<u64>]` the probe loops and serde code index into, so the
+/// word order (and the serialized form) is unchanged.
+pub(crate) struct BlockWords(Box<[AlignedBlock]>);
+
+impl BlockWords {
+    /// Number of 512-bit blocks. Never zero.
+    #[inline(always)]
+    pub(crate) fn num_blocks(&self) -> usize {
+        self.0.len()
+    }
+
+    /// `words` zeroed words; must be a non-zero multiple of `BLOCK_WORDS`.
+    pub(crate) fn try_zeroed(words: usize, num_bits: usize) -> Result<Self, crate::Error> {
+        debug_assert!(words > 0 && words.is_multiple_of(BLOCK_WORDS));
+        let blocks = super::try_alloc_words(words / BLOCK_WORDS, num_bits, || {
+            AlignedBlock(core::array::from_fn(|_| Cell::new(0)))
+        })?;
+        Ok(Self(blocks.into_boxed_slice()))
+    }
+
+    /// Copies serialized words into aligned blocks. `None` unless
+    /// `words.len()` is a non-zero multiple of `BLOCK_WORDS`, which is the
+    /// invariant every probe loop's unchecked indexing relies on.
+    #[cfg(feature = "serde")]
+    pub(crate) fn from_words(words: &[u64]) -> Option<Self> {
+        if words.is_empty() || !words.len().is_multiple_of(BLOCK_WORDS) {
+            return None;
+        }
+        let blocks: alloc::vec::Vec<AlignedBlock> = words
+            .as_chunks::<BLOCK_WORDS>()
+            .0
+            .iter()
+            .map(|c| AlignedBlock(c.map(Cell::new)))
+            .collect();
+        Some(Self(blocks.into_boxed_slice()))
+    }
+}
+
+impl core::ops::Deref for BlockWords {
+    type Target = [Cell<u64>];
+    #[inline(always)]
+    fn deref(&self) -> &[Cell<u64>] {
+        // SAFETY: `AlignedBlock` is `repr(C)` over `[Cell<u64>; BLOCK_WORDS]`
+        // with no padding (asserted above), so `n` blocks are exactly
+        // `n * BLOCK_WORDS` contiguous `Cell<u64>`s.
+        unsafe { core::slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len() * BLOCK_WORDS) }
+    }
+}
+
+impl core::ops::DerefMut for BlockWords {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [Cell<u64>] {
+        // SAFETY: as in `deref`, with unique access through `&mut self`.
+        unsafe {
+            core::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast(), self.0.len() * BLOCK_WORDS)
+        }
+    }
+}
+
+impl Clone for BlockWords {
+    fn clone(&self) -> Self {
+        let blocks: alloc::vec::Vec<AlignedBlock> = self
+            .0
+            .iter()
+            .map(|b| AlignedBlock(core::array::from_fn(|i| Cell::new(b.0[i].get()))))
+            .collect();
+        Self(blocks.into_boxed_slice())
+    }
+}
+
+impl core::fmt::Debug for BlockWords {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter().map(Cell::get)).finish()
+    }
+}
 
 /// Largest `k` the blocked backends will honour. Both [`Blocked`] and
 /// [`super::simd_blocked::SimdBlocked`] clamp to this value.
@@ -117,21 +207,15 @@ pub const MAX_BLOCK_HASHES: u32 = 64;
 /// Blocked Bloom backend. Plain bit array, single-threaded.
 #[derive(Debug)]
 pub struct Blocked {
-    bits: Box<[Cell<u64>]>,
+    bits: BlockWords,
     num_bits: usize,
-    num_blocks: usize,
 }
 
 impl Clone for Blocked {
     fn clone(&self) -> Self {
-        let mut copy = vec![Cell::new(0u64); self.bits.len()].into_boxed_slice();
-        for (dst, src) in copy.iter_mut().zip(self.bits.iter()) {
-            dst.set(src.get());
-        }
         Self {
-            bits: copy,
+            bits: self.bits.clone(),
             num_bits: self.num_bits,
-            num_blocks: self.num_blocks,
         }
     }
 }
@@ -214,6 +298,79 @@ pub(crate) fn effective_k(k: u32) -> u32 {
     }
 }
 
+/// Set the `k` in-block probes for `hash`; the shared scalar insert loop.
+///
+/// Used by [`Blocked`] and, on every target without a vector kernel, by
+/// [`super::simd_blocked::SimdBlocked`]. Returns `true` if every probe bit
+/// was already set.
+#[inline(always)]
+pub(crate) fn set_probes(bits: &BlockWords, hash: u64, k: u32) -> bool {
+    let block = block_index(hash, bits.num_blocks());
+    let word_offset = block * BLOCK_WORDS;
+    let mut probes = BlockProbes::new(hash);
+    let k = effective_k(k);
+    let len = bits.len();
+
+    let mut all_set = true;
+    for _ in 0..k {
+        let in_ix = probes.next_probe() as usize;
+        let word_ix = word_offset + (in_ix >> 6);
+        let bit = in_ix & 63;
+        debug_assert!(word_ix < len);
+        // SAFETY: `block < bits.num_blocks()`, `in_ix < BLOCK_BITS`, and
+        // `BlockWords` holds exactly `num_blocks() * BLOCK_WORDS` words.
+        let cell = unsafe { bits.get_unchecked(word_ix) };
+        let mask = 1u64 << bit;
+        let w = cell.get();
+        // Store unconditionally. Skipping the store when the bit is
+        // already set is a branch on filter contents, which is a coin
+        // flip while the filter fills and mispredicts accordingly.
+        all_set &= w & mask != 0;
+        cell.set(w | mask);
+    }
+    all_set
+}
+
+/// Test the `k` in-block probes for `hash`; the shared scalar lookup loop.
+/// See [`set_probes`] for who calls it.
+#[inline(always)]
+pub(crate) fn check_probes(bits: &BlockWords, hash: u64, k: u32) -> bool {
+    let block = block_index(hash, bits.num_blocks());
+    let word_offset = block * BLOCK_WORDS;
+    let mut remaining = effective_k(k);
+    let len = bits.len();
+
+    // One group per mixed word: the probes inside a group are tested
+    // without branching and the early exit sits between groups. Every
+    // probe is in the same block, so the extra loads are L1 hits on a
+    // line the first probe already fetched, and an absent item costs
+    // one well-predicted branch instead of a mispredicted exit at a
+    // random probe. Same probe sequence as `BlockProbes`.
+    let mut round = 0u64;
+    loop {
+        let mut word = probe_word(hash, round);
+        let n = remaining.min(PROBES_PER_WORD);
+        let mut acc = 1u64;
+        for _ in 0..n {
+            let in_ix = (word & BLOCK_BIT_MASK) as usize;
+            word >>= PROBE_BITS;
+            let word_ix = word_offset + (in_ix >> 6);
+            debug_assert!(word_ix < len);
+            // SAFETY: see `set_probes`.
+            let w = unsafe { bits.get_unchecked(word_ix) }.get();
+            acc &= w >> (in_ix & 63);
+        }
+        if acc & 1 == 0 {
+            return false;
+        }
+        remaining -= n;
+        if remaining == 0 {
+            return true;
+        }
+        round += 1;
+    }
+}
+
 impl Backend for Blocked {
     const LAYOUT: Layout = Layout::Blocked512;
 
@@ -232,13 +389,11 @@ impl Backend for Blocked {
         // anything, so the rounding must be unconditional: the hot loops
         // index with `get_unchecked` assuming at least one whole block.
         let snapped = super::round_up_to(num_bits, BLOCK_BITS)?;
-        let num_blocks = snapped / BLOCK_BITS;
         let words = snapped / 64;
-        let bits = super::try_alloc_words(words, snapped, || Cell::new(0u64))?;
+        let bits = BlockWords::try_zeroed(words, snapped)?;
         Ok(Self {
-            bits: bits.into_boxed_slice(),
+            bits,
             num_bits: snapped,
-            num_blocks,
         })
     }
 
@@ -249,68 +404,12 @@ impl Backend for Blocked {
 
     #[inline]
     fn set_item(&self, hash: u64, k: u32) -> bool {
-        let block = block_index(hash, self.num_blocks);
-        let word_offset = block * BLOCK_WORDS;
-        let mut probes = BlockProbes::new(hash);
-        let k = effective_k(k);
-        let len = self.bits.len();
-
-        let mut all_set = true;
-        for _ in 0..k {
-            let in_ix = probes.next_probe() as usize;
-            let word_ix = word_offset + (in_ix >> 6);
-            let bit = in_ix & 63;
-            debug_assert!(word_ix < len);
-            // SAFETY: `block < num_blocks`, `in_ix < BLOCK_BITS`, and
-            // `bits.len() == num_blocks * BLOCK_WORDS`.
-            let cell = unsafe { self.bits.get_unchecked(word_ix) };
-            let mask = 1u64 << bit;
-            let w = cell.get();
-            // Store unconditionally. Skipping the store when the bit is
-            // already set is a branch on filter contents, which is a coin
-            // flip while the filter fills and mispredicts accordingly.
-            all_set &= w & mask != 0;
-            cell.set(w | mask);
-        }
-        all_set
+        set_probes(&self.bits, hash, k)
     }
 
     #[inline]
     fn check_item(&self, hash: u64, k: u32) -> bool {
-        let block = block_index(hash, self.num_blocks);
-        let word_offset = block * BLOCK_WORDS;
-        let mut remaining = effective_k(k);
-        let len = self.bits.len();
-
-        // One group per mixed word: the probes inside a group are tested
-        // without branching and the early exit sits between groups. Every
-        // probe is in the same block, so the extra loads are L1 hits on a
-        // line the first probe already fetched, and an absent item costs
-        // one well-predicted branch instead of a mispredicted exit at a
-        // random probe. Same probe sequence as `BlockProbes`.
-        let mut round = 0u64;
-        loop {
-            let mut word = probe_word(hash, round);
-            let n = remaining.min(PROBES_PER_WORD);
-            let mut acc = 1u64;
-            for _ in 0..n {
-                let in_ix = (word & BLOCK_BIT_MASK) as usize;
-                word >>= PROBE_BITS;
-                let word_ix = word_offset + (in_ix >> 6);
-                debug_assert!(word_ix < len);
-                // SAFETY: see `set_item`.
-                let w = unsafe { self.bits.get_unchecked(word_ix) }.get();
-                acc &= w >> (in_ix & 63);
-            }
-            if acc & 1 == 0 {
-                return false;
-            }
-            remaining -= n;
-            if remaining == 0 {
-                return true;
-            }
-            round += 1;
-        }
+        check_probes(&self.bits, hash, k)
     }
 
     fn count_ones(&self) -> usize {
@@ -350,16 +449,10 @@ impl Backend for Blocked {
 
     #[cfg(feature = "serde")]
     fn from_words(words: alloc::vec::Vec<u64>) -> Option<Self> {
-        if words.is_empty() || !words.len().is_multiple_of(BLOCK_WORDS) {
-            return None;
-        }
-        let num_bits = words.len() * 64;
-        let num_blocks = num_bits / BLOCK_BITS;
-        let bits: alloc::vec::Vec<Cell<u64>> = words.into_iter().map(Cell::new).collect();
+        let bits = BlockWords::from_words(&words)?;
         Some(Self {
-            bits: bits.into_boxed_slice(),
-            num_bits,
-            num_blocks,
+            bits,
+            num_bits: words.len() * 64,
         })
     }
 }

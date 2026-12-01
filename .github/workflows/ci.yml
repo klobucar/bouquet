@@ -116,7 +116,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test -p bouquet --features atomic,serde,blocked,simd
 
-  # ...and this one compiles the NEON path.
+  # ...and this one runs the scalar blocked loops that aarch64 uses, plus
+  # the aarch64 atomics lowering.
   test-aarch64:
     name: test (aarch64 + NEON)
     runs-on: ubuntu-24.04-arm
