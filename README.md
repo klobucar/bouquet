@@ -92,10 +92,22 @@ Rust specializes the probe loop for that backend.
 | `ClassicalFilter` | `classical` (default) | No | Flat bit array with the lowest measured false-positive rates. |
 | `AtomicFilter` | `atomic` | Yes | Flat bit array with atomic updates. |
 | `BlockedFilter` | `blocked` | No | 512-bit blocks for cache locality. |
+| `AtomicBlockedFilter` | `atomic` + `blocked` | Yes | The blocked layout with atomic updates: one cache line per operation, shared across threads. |
 | `SimdBlockedFilter` | `simd` | No | The blocked layout with an AVX2 kernel on x86_64 when enabled; the same code as `Blocked` elsewhere. |
 
-Every backend supports `insert(&self)`. `AtomicFilter` also implements
-`Sync`, so threads can share a reference to one filter.
+Every backend supports `insert(&self)`. `AtomicFilter` and
+`AtomicBlockedFilter` also implement `Sync`, so threads can share a
+reference to one filter.
+
+Between the two concurrent backends, `AtomicBlockedFilter` is the faster
+one when several threads insert at once, because each insert writes one
+cache line instead of `k`. With four threads inserting (Linux aarch64, 1%
+target) it took 5 to 7 ns per insert against 14 to 20 ns for
+`AtomicFilter` on a 1.2 MiB filter, and 15 to 16 ns against 23 to 25 ns on
+a 114 MiB one. On one thread its inserts are about 10% slower and its
+lookups about 15% faster. It pays for the locality with the blocked
+layout's higher false-positive rate, described next, and it reads and
+writes the same serialized form as `BlockedFilter`.
 
 ### The blocked backends trade accuracy for locality
 
@@ -144,7 +156,9 @@ silicon targets already enable LSE.
 | `serde`       | no      | Validating `Serialize`/`Deserialize` for `Filter`.                  |
 | `loom`        | no      | Replaces `AtomicU64` with `loom::sync::atomic::AtomicU64`.          |
 
-`serde` and `loom` are mutually exclusive.
+`AtomicBlocked` has no feature of its own: it is compiled in when both
+`atomic` and `blocked` are enabled. `serde` and `loom` are mutually
+exclusive.
 
 ## `no_std`
 

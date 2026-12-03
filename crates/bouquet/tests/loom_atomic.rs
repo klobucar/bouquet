@@ -46,3 +46,37 @@ fn two_threads_concurrent_insert() {
         assert!(f.check_item(h2, k));
     });
 }
+
+/// The same property for [`bouquet::AtomicBlocked`], with the two threads
+/// made to collide: both insert `h1`, so every `fetch_or` one of them does
+/// for it targets a word the other also writes, and the model explores
+/// each ordering of those. One block, so `h2` lands beside them.
+#[cfg(feature = "blocked")]
+#[test]
+fn two_threads_concurrent_insert_blocked() {
+    use bouquet::AtomicBlocked;
+
+    loom::model(|| {
+        let f = Arc::new(AtomicBlocked::with_capacity(512));
+
+        let h1 = 0x1234_5678_dead_beefu64;
+        let h2 = 0xcafe_babe_feed_facau64;
+        let k = 2u32;
+
+        let f1 = Arc::clone(&f);
+        let t1 = thread::spawn(move || {
+            f1.set_item(h1, k);
+        });
+        let f2 = Arc::clone(&f);
+        let t2 = thread::spawn(move || {
+            f2.set_item(h1, k);
+            f2.set_item(h2, k);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        assert!(f.check_item(h1, k));
+        assert!(f.check_item(h2, k));
+    });
+}

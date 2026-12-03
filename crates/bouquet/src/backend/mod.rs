@@ -14,11 +14,12 @@
 //!   [`core::cell::Cell`], which is `!Sync`. `&Filter<Classical>` therefore
 //!   cannot cross thread boundaries; the borrow checker prevents misuse
 //!   without anyone having to remember a rule.
-//! - `Atomic` wraps each word in [`core::sync::atomic::AtomicU64`], which is
-//!   `Sync`. `&Filter<Atomic>` is freely shareable across threads.
+//! - `Atomic` and `AtomicBlocked` wrap each word in
+//!   [`core::sync::atomic::AtomicU64`], which is `Sync`. A `&Filter` over
+//!   either is freely shareable across threads.
 //!
 //! Note that `&self` is *not* what distinguishes the concurrent backend —
-//! `insert` takes `&self` for all four. `Sync` is the distinction.
+//! `insert` takes `&self` for all five. `Sync` is the distinction.
 //!
 //! ## Layouts
 //!
@@ -38,6 +39,8 @@ use core::fmt;
 
 #[cfg(feature = "atomic")]
 pub mod atomic;
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub mod atomic_blocked;
 #[cfg(feature = "blocked")]
 pub mod blocked;
 #[cfg(feature = "classical")]
@@ -47,6 +50,8 @@ pub mod simd_blocked;
 
 #[cfg(feature = "atomic")]
 pub use atomic::Atomic;
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub use atomic_blocked::AtomicBlocked;
 #[cfg(feature = "blocked")]
 pub use blocked::Blocked;
 #[cfg(feature = "classical")]
@@ -73,7 +78,7 @@ pub enum Layout {
     /// Used by `Classical` and `Atomic`.
     Flat,
     /// 512-bit blocks; an item's probes are confined to one block. Used by
-    /// `Blocked` and `SimdBlocked`.
+    /// `Blocked`, `SimdBlocked`, and `AtomicBlocked`.
     Blocked512,
 }
 

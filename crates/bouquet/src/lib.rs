@@ -45,6 +45,8 @@ use core::marker::PhantomData;
 
 #[cfg(feature = "atomic")]
 pub use backend::Atomic;
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub use backend::AtomicBlocked;
 pub use backend::Backend;
 #[cfg(feature = "blocked")]
 pub use backend::Blocked;
@@ -65,8 +67,8 @@ use math::{MAX_HASHES, MIN_BITS};
 ///
 /// Most callers don't write `Filter<Backend>` directly — they reach for one
 /// of the per-backend type aliases [`ClassicalFilter`], [`AtomicFilter`],
-/// [`BlockedFilter`], or [`SimdBlockedFilter`], which spell the backend in
-/// the name and skip the turbofish:
+/// [`BlockedFilter`], [`SimdBlockedFilter`], or [`AtomicBlockedFilter`],
+/// which spell the backend in the name and skip the turbofish:
 ///
 /// ```
 /// # #[cfg(all(feature = "std", feature = "classical"))] {
@@ -91,6 +93,12 @@ pub type ClassicalFilter<S = DefaultHasher> = Filter<Classical, S>;
 /// Concurrent filter, `Sync`, `&self` insert. Alias for `Filter<Atomic, S>`.
 #[cfg(feature = "atomic")]
 pub type AtomicFilter<S = DefaultHasher> = Filter<Atomic, S>;
+
+/// Concurrent filter with cache-line-sized blocks: `Sync`, `&self` insert,
+/// one cache line per operation. Alias for `Filter<AtomicBlocked, S>`.
+/// Available when both the `atomic` and `blocked` features are enabled.
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub type AtomicBlockedFilter<S = DefaultHasher> = Filter<AtomicBlocked, S>;
 
 /// Single-threaded filter with cache-line-sized blocks. Alias for
 /// `Filter<Blocked, S>`.

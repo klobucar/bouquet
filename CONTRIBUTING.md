@@ -30,7 +30,7 @@ cargo test -p bouquet                                       # default features
 cargo test -p bouquet --features atomic,serde,blocked,simd  # everything but loom
 cargo test -p bouquet --no-default-features --features classical   # no_std core
 RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=3 \
-  cargo test -p bouquet --features loom,atomic --test loom_atomic --release
+  cargo test -p bouquet --features loom,atomic,blocked --test loom_atomic --release
 ```
 
 ### `unsafe` code

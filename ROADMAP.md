@@ -13,15 +13,11 @@ particular timeline.
   noise, and it costs 1.2–14× the false-positive rate depending on target.
 - `SimdBlocked` — `Blocked` with an AVX2 hot loop on x86_64; the scalar
   `Blocked` loops elsewhere.
+- `AtomicBlocked` — `Blocked`'s layout over `AtomicU64` cells, for
+  concurrent inserts that touch one cache line each. Not yet exposed in
+  the Python bindings.
 
 ## Backends
-
-### `AtomicBlocked` (next likely)
-
-`Blocked` storage with `AtomicU64` cells, for concurrent inserts into a
-blocked filter. Combines the cache-locality win of `Blocked` with the
-threading model of `Atomic`. The hot path is a single `fetch_or` per word
-across the 8 words of the block.
 
 ### A NEON kernel for `SimdBlocked` that wins
 

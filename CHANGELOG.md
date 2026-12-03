@@ -46,6 +46,15 @@ versions may break.
 - `Backend::estimate_false_pos`, a provided method with the flat-layout
   formula as its default. Custom backends keep compiling; one with a
   non-flat layout should override it.
+- `AtomicBlocked` backend and `AtomicBlockedFilter` alias: the 512-bit
+  blocked layout over atomic words, so a filter can be shared across
+  threads and each operation still touches one cache line. Available when
+  both the `atomic` and `blocked` features are enabled. With four threads
+  inserting (Linux aarch64) it took 5 to 7 ns per insert against 14 to
+  20 ns for `Atomic` on a 1.2 MiB filter, and 15 to 16 ns against 23 to
+  25 ns on a 114 MiB one. It shares `Blocked`'s false-positive envelope and
+  serialized layout, so the two load each other's filters. Model-checked
+  under loom alongside `Atomic`.
 
 ### Changed
 
@@ -69,6 +78,8 @@ versions may break.
   47 ns against 27 ns on a 128 MiB filter), and
   non-AVX2 x86_64 built the same full-block mask before testing it word by
   word. Results are bit-identical to before.
+- The `concurrent_insert_4t` bench also runs at 100M items, and covers
+  `AtomicBlocked` when the `blocked` feature is on.
 - The `concurrent_insert_4t` bench spawns its threads once per sample
   instead of once per iteration, so it no longer times `thread::spawn`.
   Results are not comparable with earlier runs.

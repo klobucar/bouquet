@@ -89,13 +89,13 @@ use super::{Backend, Layout};
 
 /// Block size in bits. 512 = 8 × `u64`.
 pub const BLOCK_BITS: usize = 512;
-const BLOCK_WORDS: usize = BLOCK_BITS / 64;
-const BLOCK_BIT_MASK: u64 = (BLOCK_BITS - 1) as u64;
+pub(crate) const BLOCK_WORDS: usize = BLOCK_BITS / 64;
+pub(crate) const BLOCK_BIT_MASK: u64 = (BLOCK_BITS - 1) as u64;
 
 /// Bits of entropy one in-block probe consumes: `log2(BLOCK_BITS)` = 9.
-const PROBE_BITS: u32 = BLOCK_BITS.trailing_zeros();
+pub(crate) const PROBE_BITS: u32 = BLOCK_BITS.trailing_zeros();
 /// In-block probes drawn from a single 64-bit mixed word: 64 / 9 = 7.
-const PROBES_PER_WORD: u32 = 64 / PROBE_BITS;
+pub(crate) const PROBES_PER_WORD: u32 = 64 / PROBE_BITS;
 
 /// Odd 64-bit constant (2^64 / φ), used to decorrelate successive mixing
 /// rounds.
@@ -241,7 +241,7 @@ fn mix64(z: u64) -> u64 {
 
 /// Mixed word supplying probes `round * PROBES_PER_WORD ..` for `hash`.
 #[inline(always)]
-fn probe_word(hash: u64, round: u64) -> u64 {
+pub(crate) fn probe_word(hash: u64, round: u64) -> u64 {
     mix64(hash.wrapping_add(round.wrapping_add(1).wrapping_mul(GOLDEN)))
 }
 
