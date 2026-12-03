@@ -17,7 +17,7 @@ name = "bouquet"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 bouquet = { path = "../crates/bouquet", default-features = false, features = ["std", "classical", "atomic", "blocked", "serde"] }
 # Encoding for `to_bytes` / `from_bytes`. default-features off for the same
 # reason as in the core crate's dev-dependencies: the default `heapless-cas`

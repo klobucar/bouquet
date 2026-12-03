@@ -4,7 +4,7 @@ Python bindings for [`bouquet`](https://github.com/klobucar/bouquet) —
 pluggable Bloom filters with a Rust core.
 
 Install [`bouquet-bloom`](https://pypi.org/project/bouquet-bloom/) for
-CPython 3.11 or later, then import it as `bouquet`.
+CPython 3.12 or later, then import it as `bouquet`.
 
 ```sh
 python -m pip install bouquet-bloom
@@ -26,7 +26,7 @@ duplicates = g.insert_many(items)  # parallelizable across Python threads
 
 ## Building from source
 
-Any Python 3.11+ works; one ABI3 wheel serves all of them.
+Any Python 3.12+ works; one ABI3 wheel serves all of them.
 
 ```sh
 cd bouquet-py
