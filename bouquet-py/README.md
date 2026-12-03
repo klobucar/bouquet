@@ -68,8 +68,9 @@ ls ../target/wheels/         # bouquet_bloom-*.whl, one ABI3 wheel per OS/arch
 
 Every class has the same methods: the `from_false_pos` and `from_num_bits`
 constructors, `insert`, `contains`, `__contains__`, `insert_many`,
-`contains_many`, `clear`, `estimate_count`, `is_saturated`, `to_bytes`,
-`from_bytes`, `num_bits`, and `num_hashes`.
+`contains_many`, `clear`, `union_with`, `intersect_with`, `is_compatible`,
+`estimate_count`, `is_saturated`, `to_bytes`, `from_bytes`, `num_bits`,
+and `num_hashes`.
 
 ## Batch calls
 
@@ -86,6 +87,32 @@ hits = f.contains_many(["a", "z"])  # [True, False]
 On `AtomicFilter` both release the GIL while they run. They take a real
 sequence, not a generator, and reject a bare `str` or `bytes` instead of
 iterating it character by character.
+
+## Combining filters
+
+`union_with` and `intersect_with` change a filter in place and leave the
+other one alone.
+
+```python
+a = bouquet.ClassicalFilter.from_false_pos(0.01, 10_000, seed=7)
+b = bouquet.ClassicalFilter.from_false_pos(0.01, 10_000, seed=7)
+a.insert_many(["x", "y"])
+b.insert_many(["y", "z"])
+
+a.union_with(b)  # a now holds x, y and z
+assert "z" in a
+```
+
+A union is exactly the filter you would get by inserting both sets into
+one. An intersection keeps every item that was in both, but its
+false-positive rate is higher than a filter built from the common items
+alone.
+
+Both filters must be the same class and have the same size, number of
+hashes, and seed; `a.is_compatible(b)` checks that, and the two methods
+raise `ValueError` otherwise. Filters built without `seed=` each get their
+own random key and can never be combined, so pass an explicit seed to any
+filters you intend to merge, such as shards built by separate workers.
 
 ## Saving and loading
 

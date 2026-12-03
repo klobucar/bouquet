@@ -50,6 +50,19 @@ fn map_bouquet_err(e: BouquetError) -> PyErr {
     }
 }
 
+/// Error for `union_with` / `intersect_with` on mismatched filters. The
+/// core message says "hasher"; from Python the only part of the hasher a
+/// caller controls is the seed, so say that, and say how to fix it.
+fn map_set_op_err(e: BouquetError) -> PyErr {
+    match e {
+        BouquetError::Incompatible => PyValueError::new_err(
+            "filters differ in size, hash count, or seed and cannot be combined; \
+             build both with the same parameters and the same explicit seed=",
+        ),
+        other => map_bouquet_err(other),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Input dispatch: accept bytes-like or str
 // ---------------------------------------------------------------------------
@@ -382,6 +395,51 @@ impl ClassicalFilter {
         self.inner.clear();
     }
 
+    /// Whether `other` can be combined with this filter: same size, same
+    /// number of hashes, and same seed. Two filters built without an
+    /// explicit `seed=` never are, because each draws its own random key.
+    fn is_compatible(&self, other: &Bound<'_, Self>) -> PyResult<bool> {
+        Ok(self.inner.is_compatible(&other.try_borrow()?.inner))
+    }
+
+    /// Merge `other` into this filter, in place: afterwards it reports
+    /// present every item either filter did, exactly as if both sets had
+    /// been inserted into one filter. `other` is not modified.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn union_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        // `f.union_with(f)` is a no-op, and must not try to borrow the
+        // same object both mutably and immutably.
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .union_with(&other.inner)
+            .map_err(map_set_op_err)
+    }
+
+    /// Keep only the bits set in both filters, in place. Every item
+    /// inserted into both is still reported present; items inserted into
+    /// only one mostly are not. The false-positive rate of the result is
+    /// higher than a filter built from the common items alone, and
+    /// `estimate_count()` overestimates.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn intersect_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .intersect_with(&other.inner)
+            .map_err(map_set_op_err)
+    }
+
     /// Estimated count of distinct items inserted. Returns `2**64 - 1` on a
     /// fully saturated filter; check `is_saturated()` first.
     fn estimate_count(&self) -> usize {
@@ -520,6 +578,51 @@ impl AtomicFilter {
         self.inner.clear();
     }
 
+    /// Whether `other` can be combined with this filter: same size, same
+    /// number of hashes, and same seed. Two filters built without an
+    /// explicit `seed=` never are, because each draws its own random key.
+    fn is_compatible(&self, other: &Bound<'_, Self>) -> PyResult<bool> {
+        Ok(self.inner.is_compatible(&other.try_borrow()?.inner))
+    }
+
+    /// Merge `other` into this filter, in place: afterwards it reports
+    /// present every item either filter did, exactly as if both sets had
+    /// been inserted into one filter. `other` is not modified.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn union_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        // `f.union_with(f)` is a no-op, and must not try to borrow the
+        // same object both mutably and immutably.
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .union_with(&other.inner)
+            .map_err(map_set_op_err)
+    }
+
+    /// Keep only the bits set in both filters, in place. Every item
+    /// inserted into both is still reported present; items inserted into
+    /// only one mostly are not. The false-positive rate of the result is
+    /// higher than a filter built from the common items alone, and
+    /// `estimate_count()` overestimates.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn intersect_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .intersect_with(&other.inner)
+            .map_err(map_set_op_err)
+    }
+
     fn estimate_count(&self) -> usize {
         self.inner.estimate_count()
     }
@@ -650,6 +753,51 @@ impl BlockedFilter {
 
     fn clear(&mut self) {
         self.inner.clear();
+    }
+
+    /// Whether `other` can be combined with this filter: same size, same
+    /// number of hashes, and same seed. Two filters built without an
+    /// explicit `seed=` never are, because each draws its own random key.
+    fn is_compatible(&self, other: &Bound<'_, Self>) -> PyResult<bool> {
+        Ok(self.inner.is_compatible(&other.try_borrow()?.inner))
+    }
+
+    /// Merge `other` into this filter, in place: afterwards it reports
+    /// present every item either filter did, exactly as if both sets had
+    /// been inserted into one filter. `other` is not modified.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn union_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        // `f.union_with(f)` is a no-op, and must not try to borrow the
+        // same object both mutably and immutably.
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .union_with(&other.inner)
+            .map_err(map_set_op_err)
+    }
+
+    /// Keep only the bits set in both filters, in place. Every item
+    /// inserted into both is still reported present; items inserted into
+    /// only one mostly are not. The false-positive rate of the result is
+    /// higher than a filter built from the common items alone, and
+    /// `estimate_count()` overestimates.
+    ///
+    /// Raises `ValueError`, leaving this filter untouched, unless
+    /// `is_compatible(other)`.
+    fn intersect_with(slf: &Bound<'_, Self>, other: &Bound<'_, Self>) -> PyResult<()> {
+        if slf.is(other) {
+            return Ok(());
+        }
+        let other = other.try_borrow()?;
+        slf.try_borrow_mut()?
+            .inner
+            .intersect_with(&other.inner)
+            .map_err(map_set_op_err)
     }
 
     fn estimate_count(&self) -> usize {

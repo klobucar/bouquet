@@ -10,6 +10,8 @@ use bouquet::{Backend, Classical, Filter};
 
 #[cfg(all(feature = "atomic", not(feature = "loom")))]
 use bouquet::Atomic;
+#[cfg(all(feature = "atomic", feature = "blocked", not(feature = "loom")))]
+use bouquet::AtomicBlocked;
 #[cfg(feature = "blocked")]
 use bouquet::Blocked;
 #[cfg(feature = "simd")]
@@ -106,6 +108,8 @@ macro_rules! for_each_backend {
             $check::<Blocked>();
             #[cfg(feature = "simd")]
             $check::<SimdBlocked>();
+            #[cfg(all(feature = "atomic", feature = "blocked", not(feature = "loom")))]
+            $check::<AtomicBlocked>();
         }
     )*};
 }

@@ -55,8 +55,9 @@ assert b"hello" in bloom
 
 The bindings expose `ClassicalFilter`, `AtomicFilter`, and `BlockedFilter`.
 Filters accept strings and bytes-like objects and encode strings as UTF-8.
-Every class has `insert_many` and `contains_many` for batches, and
-`to_bytes` / `from_bytes` for saving and loading.
+Every class has `insert_many` and `contains_many` for batches,
+`union_with` and `intersect_with` for combining filters built with the
+same seed, and `to_bytes` / `from_bytes` for saving and loading.
 `AtomicFilter` can be shared across Python threads and releases the GIL
 during the batch calls.
 See the [Python bindings guide](https://github.com/klobucar/bouquet/blob/main/bouquet-py/README.md) for API details
@@ -91,10 +92,22 @@ Rust specializes the probe loop for that backend.
 | `ClassicalFilter` | `classical` (default) | No | Flat bit array with the lowest measured false-positive rates. |
 | `AtomicFilter` | `atomic` | Yes | Flat bit array with atomic updates. |
 | `BlockedFilter` | `blocked` | No | 512-bit blocks for cache locality. |
+| `AtomicBlockedFilter` | `atomic` + `blocked` | Yes | The blocked layout with atomic updates: one cache line per operation, shared across threads. |
 | `SimdBlockedFilter` | `simd` | No | The blocked layout with an AVX2 kernel on x86_64 when enabled; the same code as `Blocked` elsewhere. |
 
-Every backend supports `insert(&self)`. `AtomicFilter` also implements
-`Sync`, so threads can share a reference to one filter.
+Every backend supports `insert(&self)`. `AtomicFilter` and
+`AtomicBlockedFilter` also implement `Sync`, so threads can share a
+reference to one filter.
+
+Between the two concurrent backends, `AtomicBlockedFilter` is the faster
+one when several threads insert at once, because each insert writes one
+cache line instead of `k`. With four threads inserting (Linux aarch64, 1%
+target) it took 5 to 7 ns per insert against 14 to 20 ns for
+`AtomicFilter` on a 1.2 MiB filter, and 15 to 16 ns against 23 to 25 ns on
+a 114 MiB one. On one thread its inserts are about 10% slower and its
+lookups about 15% faster. It pays for the locality with the blocked
+layout's higher false-positive rate, described next, and it reads and
+writes the same serialized form as `BlockedFilter`.
 
 ### The blocked backends trade accuracy for locality
 
@@ -143,7 +156,9 @@ silicon targets already enable LSE.
 | `serde`       | no      | Validating `Serialize`/`Deserialize` for `Filter`.                  |
 | `loom`        | no      | Replaces `AtomicU64` with `loom::sync::atomic::AtomicU64`.          |
 
-`serde` and `loom` are mutually exclusive.
+`AtomicBlocked` has no feature of its own: it is compiled in when both
+`atomic` and `blocked` are enabled. `serde` and `loom` are mutually
+exclusive.
 
 ## `no_std`
 
@@ -253,6 +268,31 @@ assert!(seen_before);
 
 The hash must come from a filter with an equal hasher. One from a different
 seed is not detected: lookups with it miss items that are present.
+
+## Checking how full a filter is
+
+A filter that takes more items than it was sized for keeps answering, just
+less accurately. Three methods report where it stands, each from the bits
+currently set:
+
+```rust
+use bouquet::ClassicalFilter;
+
+let filter = ClassicalFilter::with_false_pos(0.01).expected_items(1_000);
+filter.insert_all(0..3_000u32); // three times what it was sized for
+
+filter.fill_ratio();         // about 0.88: fraction of bits set
+filter.estimate_false_pos(); // about 0.43: no longer a 1% filter
+filter.estimate_count();     // about 3,000
+```
+
+`estimate_false_pos` is the one to alert on. It needs no item count, so it
+stays correct for filters that were merged or loaded from disk, and it
+accounts for the backend: on the blocked backends it is computed block by
+block and reports the higher rate they really deliver. Against measured
+rates it was within 3% across both layouts, targets from 1e-2 to 1e-4, and
+loads from half to three times the design size. All three walk the whole
+filter, so call them periodically, not per query.
 
 ## Validation and serialization
 

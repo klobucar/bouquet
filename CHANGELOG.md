@@ -32,6 +32,29 @@ versions may break.
   work. No new dependency.
 - A `hasher` benchmark comparing `DefaultHasher`, `FastHasher`, and
   `foldhash`.
+- Python: `union_with`, `intersect_with`, and `is_compatible` on every
+  class, matching the Rust API added in 0.2.0. Both operations work in
+  place and raise `ValueError`, leaving the filter untouched, unless the
+  two filters share a size, hash count, and explicit `seed=`.
+- `Filter::estimate_false_pos`, the false-positive rate a filter has right
+  now, computed from the bits set. It needs no item count, so it holds for
+  over-filled, merged, and deserialized filters. On the blocked backends it
+  is computed per block and reports the rate they actually deliver. It was
+  within 3% of measured rates across both layouts, targets from 1e-2 to
+  1e-4, and loads from half to three times the design size.
+- `Filter::fill_ratio`, the fraction of bits set.
+- `Backend::estimate_false_pos`, a provided method with the flat-layout
+  formula as its default. Custom backends keep compiling; one with a
+  non-flat layout should override it.
+- `AtomicBlocked` backend and `AtomicBlockedFilter` alias: the 512-bit
+  blocked layout over atomic words, so a filter can be shared across
+  threads and each operation still touches one cache line. Available when
+  both the `atomic` and `blocked` features are enabled. With four threads
+  inserting (Linux aarch64) it took 5 to 7 ns per insert against 14 to
+  20 ns for `Atomic` on a 1.2 MiB filter, and 15 to 16 ns against 23 to
+  25 ns on a 114 MiB one. It shares `Blocked`'s false-positive envelope and
+  serialized layout, so the two load each other's filters. Model-checked
+  under loom alongside `Atomic`.
 
 ### Changed
 
@@ -55,6 +78,8 @@ versions may break.
   47 ns against 27 ns on a 128 MiB filter), and
   non-AVX2 x86_64 built the same full-block mask before testing it word by
   word. Results are bit-identical to before.
+- The `concurrent_insert_4t` bench also runs at 100M items, and covers
+  `AtomicBlocked` when the `blocked` feature is on.
 - The `concurrent_insert_4t` bench spawns its threads once per sample
   instead of once per iteration, so it no longer times `thread::spawn`.
   Results are not comparable with earlier runs.

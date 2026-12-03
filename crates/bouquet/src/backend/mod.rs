@@ -14,11 +14,12 @@
 //!   [`core::cell::Cell`], which is `!Sync`. `&Filter<Classical>` therefore
 //!   cannot cross thread boundaries; the borrow checker prevents misuse
 //!   without anyone having to remember a rule.
-//! - `Atomic` wraps each word in [`core::sync::atomic::AtomicU64`], which is
-//!   `Sync`. `&Filter<Atomic>` is freely shareable across threads.
+//! - `Atomic` and `AtomicBlocked` wrap each word in
+//!   [`core::sync::atomic::AtomicU64`], which is `Sync`. A `&Filter` over
+//!   either is freely shareable across threads.
 //!
 //! Note that `&self` is *not* what distinguishes the concurrent backend —
-//! `insert` takes `&self` for all four. `Sync` is the distinction.
+//! `insert` takes `&self` for all five. `Sync` is the distinction.
 //!
 //! ## Layouts
 //!
@@ -38,6 +39,8 @@ use core::fmt;
 
 #[cfg(feature = "atomic")]
 pub mod atomic;
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub mod atomic_blocked;
 #[cfg(feature = "blocked")]
 pub mod blocked;
 #[cfg(feature = "classical")]
@@ -47,6 +50,8 @@ pub mod simd_blocked;
 
 #[cfg(feature = "atomic")]
 pub use atomic::Atomic;
+#[cfg(all(feature = "atomic", feature = "blocked"))]
+pub use atomic_blocked::AtomicBlocked;
 #[cfg(feature = "blocked")]
 pub use blocked::Blocked;
 #[cfg(feature = "classical")]
@@ -73,7 +78,7 @@ pub enum Layout {
     /// Used by `Classical` and `Atomic`.
     Flat,
     /// 512-bit blocks; an item's probes are confined to one block. Used by
-    /// `Blocked` and `SimdBlocked`.
+    /// `Blocked`, `SimdBlocked`, and `AtomicBlocked`.
     Blocked512,
 }
 
@@ -183,6 +188,20 @@ pub trait Backend: Sized {
 
     /// Number of set bits across the whole filter.
     fn count_ones(&self) -> usize;
+
+    /// Probability that a `check_item` with `k` probes for an item that
+    /// was never inserted answers `true`, given the bits set right now.
+    ///
+    /// The default is the flat-layout formula: each probe is an
+    /// independent draw over the whole array, so the answer is the set
+    /// fraction to the power `k`. A backend whose probes are not spread
+    /// over the whole array must override it; the blocked backends do,
+    /// because there the fraction that matters is the one in the item's
+    /// own block, and blocks fill unevenly.
+    fn estimate_false_pos(&self, k: u32) -> f64 {
+        let fill = self.count_ones() as f64 / self.num_bits() as f64;
+        libm::pow(fill, k as f64)
+    }
 
     /// Reset every bit to zero. Takes `&mut self` so that "clear" is, by
     /// construction, not racy with concurrent `set_item` / `check_item`.

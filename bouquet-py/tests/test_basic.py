@@ -468,3 +468,92 @@ def test_from_bytes_rejects_garbage(cls):
             cls.from_bytes(bad)
     with pytest.raises(TypeError):
         cls.from_bytes("a str")
+
+
+def _pair(cls, **kwargs):
+    kwargs.setdefault("seed", 7)
+    return (
+        cls.from_false_pos(0.01, 4_000, **kwargs),
+        cls.from_false_pos(0.01, 4_000, **kwargs),
+    )
+
+
+@pytest.mark.parametrize("cls", ALL_CLASSES)
+def test_union_matches_inserting_both(cls):
+    a, b = _pair(cls)
+    both = cls.from_false_pos(0.01, 4_000, seed=7)
+    left = [f"left-{i}" for i in range(1_000)]
+    right = [f"right-{i}" for i in range(1_000)]
+    a.insert_many(left)
+    b.insert_many(right)
+    both.insert_many(left + right)
+    b_before = b.to_bytes()
+
+    assert a.is_compatible(b)
+    assert a.union_with(b) is None
+
+    assert all(a.contains_many(left + right))
+    # Same bits as one filter holding both sets, and `other` is untouched.
+    assert a.to_bytes() == both.to_bytes()
+    assert b.to_bytes() == b_before
+
+
+@pytest.mark.parametrize("cls", ALL_CLASSES)
+def test_intersect_keeps_common_items(cls):
+    a, b = _pair(cls)
+    a.insert_many([f"item-{i}" for i in range(1_500)])
+    b.insert_many([f"item-{i}" for i in range(1_000, 2_500)])
+    before = a.estimate_count()
+
+    a.intersect_with(b)
+
+    assert all(a.contains_many([f"item-{i}" for i in range(1_000, 1_500)]))
+    assert a.estimate_count() < before
+    # Items only in `a` are mostly gone. Not all: surviving bits still
+    # produce false positives, which is the documented caveat.
+    stale = sum(a.contains_many([f"item-{i}" for i in range(1_000)]))
+    assert stale < 200
+
+
+@pytest.mark.parametrize("cls", ALL_CLASSES)
+@pytest.mark.parametrize("method", ["union_with", "intersect_with"])
+def test_set_ops_reject_incompatible_filters_untouched(cls, method):
+    a = cls.from_false_pos(0.01, 4_000, seed=7)
+    a.insert("kept")
+    before = a.to_bytes()
+    mismatched = [
+        cls.from_false_pos(0.01, 4_000, seed=8),  # different seed
+        cls.from_false_pos(0.01, 4_000),  # random seed
+        cls.from_false_pos(0.01, 8_000, seed=7),  # different size
+        cls.from_num_bits(a.num_bits, hashes=a.num_hashes + 1, seed=7),  # different k
+    ]
+    for other in mismatched:
+        assert not a.is_compatible(other)
+        with pytest.raises(ValueError, match="seed"):
+            getattr(a, method)(other)
+        assert a.to_bytes() == before
+
+
+@pytest.mark.parametrize("cls", ALL_CLASSES)
+def test_set_ops_with_itself_are_no_ops(cls):
+    f = cls.from_false_pos(0.01, 1_000, seed=7)
+    f.insert_many(["a", "b"])
+    before = f.to_bytes()
+    assert f.is_compatible(f)
+    f.union_with(f)
+    f.intersect_with(f)
+    assert f.to_bytes() == before
+
+
+def test_set_ops_reject_other_classes_and_types():
+    classical = bouquet.ClassicalFilter.from_false_pos(0.01, 1_000, seed=7)
+    atomic = bouquet.AtomicFilter.from_false_pos(0.01, 1_000, seed=7)
+    for method in ("union_with", "intersect_with", "is_compatible"):
+        # Same layout and seed, but a different class: combining across
+        # classes is not offered, so it is a TypeError, not a silent no.
+        with pytest.raises(TypeError):
+            getattr(classical, method)(atomic)
+        with pytest.raises(TypeError):
+            getattr(classical, method)(b"not a filter")
+        with pytest.raises(TypeError):
+            getattr(classical, method)(None)
