@@ -55,8 +55,9 @@ assert b"hello" in bloom
 
 The bindings expose `ClassicalFilter`, `AtomicFilter`, and `BlockedFilter`.
 Filters accept strings and bytes-like objects and encode strings as UTF-8.
-Every class has `insert_many` and `contains_many` for batches, and
-`to_bytes` / `from_bytes` for saving and loading.
+Every class has `insert_many` and `contains_many` for batches,
+`union_with` and `intersect_with` for combining filters built with the
+same seed, and `to_bytes` / `from_bytes` for saving and loading.
 `AtomicFilter` can be shared across Python threads and releases the GIL
 during the batch calls.
 See the [Python bindings guide](https://github.com/klobucar/bouquet/blob/main/bouquet-py/README.md) for API details

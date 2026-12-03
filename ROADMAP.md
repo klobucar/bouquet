@@ -81,8 +81,8 @@ Out of scope for any 0.x release; tracked here so they aren't reinvented:
   disk is amortized over many processes.
 - ~~**`union` / `intersect`**~~: done. `Filter::union_with` and
   `Filter::intersect_with` combine filters that share
-  `(num_bits, k, hasher)` and return `Error::Incompatible` otherwise. Not
-  yet exposed in the Python bindings.
+  `(num_bits, k, hasher)` and return `Error::Incompatible` otherwise. The
+  Python classes expose both.
 - ~~**Builder errors instead of panics**~~: done.
   `WithFalsePos::try_expected_items`, `WithNumBits::try_expected_items`, and
   `WithNumBits::try_hashes` return `Result` and report allocation failure

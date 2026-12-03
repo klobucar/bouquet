@@ -32,6 +32,10 @@ versions may break.
   work. No new dependency.
 - A `hasher` benchmark comparing `DefaultHasher`, `FastHasher`, and
   `foldhash`.
+- Python: `union_with`, `intersect_with`, and `is_compatible` on every
+  class, matching the Rust API added in 0.2.0. Both operations work in
+  place and raise `ValueError`, leaving the filter untouched, unless the
+  two filters share a size, hash count, and explicit `seed=`.
 
 ### Changed
 
