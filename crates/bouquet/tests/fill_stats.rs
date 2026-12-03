@@ -11,6 +11,8 @@ use bouquet::{Backend, Classical, Filter};
 
 #[cfg(all(feature = "atomic", not(feature = "loom")))]
 use bouquet::Atomic;
+#[cfg(all(feature = "atomic", feature = "blocked", not(feature = "loom")))]
+use bouquet::AtomicBlocked;
 #[cfg(feature = "blocked")]
 use bouquet::Blocked;
 #[cfg(feature = "simd")]
@@ -91,6 +93,28 @@ fn blocked_estimate_tracks_measurement() {
     );
 }
 
+/// `AtomicBlocked` sets the same bits as `Blocked`, so it must report the
+/// same estimate; the flat default would be low by the blocked multiple.
+#[cfg(all(feature = "atomic", feature = "blocked", not(feature = "loom")))]
+#[test]
+fn atomic_blocked_estimate_equals_blocked() {
+    for n in [0u64, 1, 10_000, 50_000] {
+        let plain = Filter::<Blocked>::with_false_pos(1e-4)
+            .seed(SEED)
+            .expected_items(10_000);
+        let atomic = Filter::<AtomicBlocked>::with_false_pos(1e-4)
+            .seed(SEED)
+            .expected_items(10_000);
+        plain.insert_all(0..n);
+        atomic.insert_all(0..n);
+        assert_eq!(
+            plain.estimate_false_pos(),
+            atomic.estimate_false_pos(),
+            "n {n}"
+        );
+    }
+}
+
 #[cfg(feature = "simd")]
 #[test]
 fn simd_blocked_estimate_equals_blocked() {
@@ -163,6 +187,8 @@ macro_rules! for_each_backend {
             $check::<Blocked>();
             #[cfg(feature = "simd")]
             $check::<SimdBlocked>();
+            #[cfg(all(feature = "atomic", feature = "blocked", not(feature = "loom")))]
+            $check::<AtomicBlocked>();
         }
     )*};
 }

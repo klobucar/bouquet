@@ -218,6 +218,32 @@ impl Backend for AtomicBlocked {
         }
     }
 
+    #[inline]
+    fn prefetch(&self, hash: u64, _k: u32) {
+        // Blocks are 64-byte aligned, so this is the one line every probe
+        // for the item lands on.
+        super::prefetch_line(self.block(hash));
+    }
+
+    /// Per block, as in [`super::blocked::estimate_false_pos`]: the flat
+    /// formula underestimates a blocked layout.
+    fn estimate_false_pos(&self, k: u32) -> f64 {
+        let k = effective_k(k) as f64;
+        let sum: f64 = self
+            .blocks
+            .iter()
+            .map(|block| {
+                let ones: u32 = block
+                    .0
+                    .iter()
+                    .map(|w| w.load(Ordering::Relaxed).count_ones())
+                    .sum();
+                libm::pow(ones as f64 / BLOCK_BITS as f64, k)
+            })
+            .sum();
+        sum / self.blocks.len() as f64
+    }
+
     fn count_ones(&self) -> usize {
         self.words()
             .map(|w| w.load(Ordering::Relaxed).count_ones() as usize)
