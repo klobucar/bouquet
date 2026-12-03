@@ -52,7 +52,7 @@ pub use backend::Blocked;
 pub use backend::Classical;
 #[cfg(feature = "simd")]
 pub use backend::SimdBlocked;
-pub use hasher::DefaultHasher;
+pub use hasher::{DefaultHasher, FastHash, FastHasher};
 
 use math::{MAX_HASHES, MIN_BITS};
 

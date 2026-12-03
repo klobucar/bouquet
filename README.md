@@ -162,6 +162,39 @@ let filter = ClassicalFilter::with_false_pos_seeded(0.001, 0x1234_5678).expected
 filter.insert(&"hello");
 ```
 
+## Choosing a hasher
+
+Filters hash with `DefaultHasher`, keyed SipHash-1-3, unless told
+otherwise. It resists HashDoS: someone who controls the items cannot
+construct ones that collide without knowing the key. That protection is
+most of what an operation costs on a filter that fits in cache.
+
+`FastHasher` is the alternative for items that come from your own system.
+It is a seeded multiply-fold hash: two multiplies for an integer key.
+
+```rust
+use bouquet::{ClassicalFilter, FastHasher};
+
+let filter = ClassicalFilter::with_false_pos(0.01)
+    .hasher(FastHasher::with_seed(7))
+    .expected_items(10_000);
+filter.insert(&42u64);
+```
+
+| 10K items, `u64` keys, Linux aarch64 | `DefaultHasher` | `FastHasher` |
+|---|---|---|
+| hash alone | 3.7 ns | 0.7 ns |
+| `insert` | 10.1 ns | 5.0 ns |
+| `contains` | 10.7 ns | 5.4 ns |
+
+It holds the same measured false-positive rate as SipHash on sequential,
+sparse, and string keys (the test suite checks this), and its output for a
+given seed is frozen, so serialized filters stay readable across releases
+and platforms. It is **not** HashDoS resistant, with or without a random
+seed: do not use it for items a client chooses. Any other `BuildHasher`
+plugs in the same way through `.hasher(...)`. `cargo bench --bench hasher`
+reproduces the table.
+
 ## Bulk inserts and combining filters
 
 `insert_all` inserts every item of an iterator and returns how many were

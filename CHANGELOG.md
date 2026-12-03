@@ -22,6 +22,16 @@ versions may break.
   Custom backends keep compiling and can implement it to benefit from the
   batch calls.
 - A `batch` benchmark comparing the batch calls with one-item loops.
+- `FastHasher`, a seeded multiply-fold `BuildHasher` for callers who do
+  not need HashDoS resistance. On a 10K-item `Classical` filter with `u64`
+  keys (Linux aarch64) it took `insert` from 10.1 to 5.0 ns and `contains`
+  from 10.7 to 5.4 ns. It is opt-in through `.hasher(FastHasher::new())`;
+  `DefaultHasher` (SipHash-1-3) remains the default. Its output for a given
+  seed is frozen and platform-independent, so it is safe to persist, and it
+  implements `PartialEq` and serde so set operations and serialization
+  work. No new dependency.
+- A `hasher` benchmark comparing `DefaultHasher`, `FastHasher`, and
+  `foldhash`.
 
 ### Changed
 
