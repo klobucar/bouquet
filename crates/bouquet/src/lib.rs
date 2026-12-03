@@ -97,7 +97,8 @@ pub type AtomicFilter<S = DefaultHasher> = Filter<Atomic, S>;
 #[cfg(feature = "blocked")]
 pub type BlockedFilter<S = DefaultHasher> = Filter<Blocked, S>;
 
-/// `Blocked` with NEON / AVX2 hot loop. Alias for `Filter<SimdBlocked, S>`.
+/// `Blocked` with an AVX2 hot loop on x86_64; the same code as `Blocked`
+/// elsewhere. Alias for `Filter<SimdBlocked, S>`.
 #[cfg(feature = "simd")]
 pub type SimdBlockedFilter<S = DefaultHasher> = Filter<SimdBlocked, S>;
 
@@ -678,11 +679,12 @@ mod no_std_tests {
 // classical`).
 #[cfg(all(test, feature = "std"))]
 mod tests {
+    // Every test below is gated on a backend feature, so a build with only
+    // the blocked backends compiles none of them and this import is unused.
+    #[allow(unused_imports)]
     use super::*;
 
     extern crate alloc;
-    use alloc::string::String;
-    use alloc::vec::Vec;
 
     #[cfg(feature = "classical")]
     #[test]

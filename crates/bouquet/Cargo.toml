@@ -45,16 +45,17 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 [[bench]]
 name = "classical"
 harness = false
+required-features = ["classical"]
 
 [[bench]]
 name = "atomic"
 harness = false
-required-features = ["atomic"]
+required-features = ["atomic", "classical"]
 
 [[bench]]
 name = "blocked"
 harness = false
-required-features = ["simd"]
+required-features = ["simd", "classical"]
 
 [lib]
 name = "bouquet"
