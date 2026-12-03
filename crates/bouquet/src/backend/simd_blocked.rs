@@ -22,11 +22,12 @@
 //!
 //! There was one, and it lost to the scalar loops at every size. Measured on
 //! a Linux aarch64 (64-byte line) host with hashing taken out, lookups ran
-//! 7.8 ns against 4.1 ns in cache and ~40 ns against ~25 ns on a 128 MiB
-//! filter. Building the mask costs a compare-and-select per probe for each of
-//! the 8 words, roughly 60 instructions per item where the scalar lookup
-//! issues 7 loads; the extra work fills the out-of-order window and fewer
-//! lookups overlap their cache misses. A future vector kernel has to beat
+//! 7.8 ns against 4.1 ns in cache and ~47 ns against ~27 ns on a 128 MiB
+//! filter. Building the mask does a compare-and-select against each of the 8
+//! words for every probe (56 at `k = 7`) where the scalar lookup issues 7
+//! loads. The likely cost, not yet confirmed with counters, is that the
+//! extra work fills the out-of-order window so fewer lookups overlap their
+//! cache misses. A future vector kernel has to beat
 //! the scalar [`super::blocked::Blocked`] lookup, not merely match it; see
 //! the roadmap.
 //!

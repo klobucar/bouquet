@@ -12,12 +12,13 @@ versions may break.
   allocator only guaranteed 8-byte alignment (glibc returns 16 bytes past
   a 64-byte boundary), so every 512-bit block straddled two cache lines and
   each item touched two lines instead of the one the layout exists for.
-  With hashing taken out, inserts and lookups on a 128 MiB filter ran 6 to
-  10% faster on Linux aarch64; filters that fit in cache are unchanged. The
+  With hashing taken out, inserts and lookups on a 128 MiB filter ran 5 to
+  7% faster on Linux aarch64; filters that fit in cache are unchanged. The
   serialized form is unchanged.
 - `SimdBlocked` runs the scalar `Blocked` loops on every target except
   x86_64 with AVX2. Its NEON kernel lost to those loops at every size
-  (lookups 7.8 ns against 4.1 ns in cache with hashing taken out), and
+  (with hashing taken out, lookups ran 7.8 ns against 4.1 ns in cache and
+  47 ns against 27 ns on a 128 MiB filter), and
   non-AVX2 x86_64 built the same full-block mask before testing it word by
   word. Results are bit-identical to before.
 - The `concurrent_insert_4t` bench spawns its threads once per sample
