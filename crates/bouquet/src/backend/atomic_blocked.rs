@@ -225,7 +225,7 @@ impl Backend for AtomicBlocked {
         super::prefetch_line(self.block(hash));
     }
 
-    /// Per block, as in [`super::blocked::estimate_false_pos`]: the flat
+    /// Per block, as in `blocked::estimate_false_pos`: the flat
     /// formula underestimates a blocked layout.
     fn estimate_false_pos(&self, k: u32) -> f64 {
         let k = effective_k(k) as f64;
