@@ -48,7 +48,7 @@ in-register fix; it may have the same problem.
 
 ### AVX-512 path for `SimdBlocked`
 
-The current SIMD impl uses NEON on aarch64 and AVX2 on x86_64. AVX-512
+The current SIMD impl is AVX2 on x86_64 only. AVX-512
 would let one instruction set or test all 8 lanes of a 512-bit block, but
 the frequency-throttling story on Intel client CPUs is messy. Probably
 gated behind a separate `simd-avx512` feature so callers opt in.

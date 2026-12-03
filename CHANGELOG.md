@@ -31,6 +31,10 @@ versions may break.
   the postcard test covers the same non-self-describing code path. The
   README no longer lists bincode as a tested format; nothing in the
   library changed.
+- Building the tests or benches without the `classical` feature no longer
+  trips unused-import lints or fails to compile a bench; CI now lints that
+  combination. Each bench target lists `classical` in its
+  `required-features`.
 - Dependabot waits 7 days before proposing a new release, matching the
   Python lockfile's cooldown.
 

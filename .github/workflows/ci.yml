@@ -57,6 +57,12 @@ jobs:
         env:
           FEATURES: ${{ matrix.features }}
         run: cargo clippy -p bouquet --no-default-features --features "std,classical,$FEATURES" --all-targets
+      # Every other entry enables `classical`. A build without it compiles a
+      # different set of tests and benches, and unused-import lints hid
+      # there. One run is enough, so it rides on a single matrix entry.
+      - name: clippy (no classical backend)
+        if: matrix.features == 'blocked,simd'
+        run: cargo clippy -p bouquet --no-default-features --features "std,blocked,simd,serde" --all-targets
 
   clippy-py:
     name: clippy (bouquet-py)
