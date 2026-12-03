@@ -16,16 +16,16 @@
 # `from_*` static methods.
 
 from collections.abc import Sequence
-from typing import TypeAlias
 
 __version__: str
 
 # What the filters accept for a single item. At runtime *any* buffer-protocol
 # object is accepted (`array.array("B", ...)`, strided memoryviews, ...), but
-# `collections.abc.Buffer` is 3.12+ and this package supports 3.11, so the
-# alias names the concrete types instead. It is narrower than reality, never
-# wider.
-_Item: TypeAlias = bytes | bytearray | memoryview | str
+# The alias names the concrete types instead of `collections.abc.Buffer`.
+# It is narrower than reality, never wider. Widening it to `Buffer` (now
+# available, since the floor is 3.12) changes the public type, so that is a
+# separate change.
+type _Item = bytes | bytearray | memoryview | str
 
 class ClassicalFilter:
     @staticmethod

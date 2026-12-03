@@ -38,7 +38,7 @@ custom `BuildHasher` with `.hasher(...)`.
 
 ### Python
 
-Install `bouquet-bloom` for CPython 3.11 or later and import it as `bouquet`.
+Install `bouquet-bloom` for CPython 3.12 or later and import it as `bouquet`.
 
 ```sh
 python -m pip install bouquet-bloom

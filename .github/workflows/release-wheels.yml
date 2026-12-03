@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # abi3-py311 means ONE wheel covers every CPython 3.11+, so the
+        # abi3-py312 means ONE wheel covers every CPython 3.12+, so the
         # matrix is per (OS, arch) only — not per interpreter version.
         platform:
           - { os: ubuntu-latest,  target: x86_64,  manylinux: auto }
@@ -81,7 +81,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.platform.target }}
