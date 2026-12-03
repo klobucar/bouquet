@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "bouquet"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ciborium",
  "criterion",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "bouquet-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bouquet",
  "postcard",
