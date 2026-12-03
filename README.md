@@ -166,6 +166,17 @@ filter.insert(&"hello");
 
 `insert_all` inserts every item of an iterator and returns how many were
 probably already present. `Filter` also implements `Extend`.
+`contains_many` is the lookup counterpart: it takes an iterator of items
+and yields one `bool` per item, in order.
+
+Both do more than save a loop. They hash 32 items at a time and ask the CPU
+for each item's memory before probing any of them, so on a filter larger
+than the cache the misses overlap instead of queueing. On a 114 MiB filter
+(100M items at 1%, Linux aarch64) that took `Blocked` from about 40 to
+about 15 ns per lookup and from 47 to 16 ns per insert, and `Classical`
+from about 60 to about 45 ns per lookup. On filters that fit in cache the
+batch calls are no slower than a loop. `cargo bench --bench batch
+--features blocked` reproduces the comparison.
 
 ```rust
 use bouquet::ClassicalFilter;

@@ -114,6 +114,11 @@ impl Backend for Classical {
         true
     }
 
+    #[inline]
+    fn prefetch(&self, hash: u64, k: u32) {
+        super::prefetch_flat(self.bits.as_ptr(), self.num_bits, hash, k);
+    }
+
     fn count_ones(&self) -> usize {
         self.bits
             .iter()

@@ -56,6 +56,11 @@ name = "blocked"
 harness = false
 required-features = ["simd"]
 
+[[bench]]
+name = "batch"
+harness = false
+required-features = ["blocked", "classical"]
+
 [lib]
 name = "bouquet"
 path = "src/lib.rs"

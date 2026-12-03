@@ -48,7 +48,7 @@
 use super::blocked::{block_index, BlockProbes};
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 use super::blocked::{check_probes, set_probes};
-use super::blocked::{effective_k, BlockWords, BLOCK_BITS};
+use super::blocked::{effective_k, prefetch_block, BlockWords, BLOCK_BITS};
 use super::{Backend, Layout};
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -168,6 +168,11 @@ impl Backend for SimdBlocked {
         {
             check_probes(&self.bits, hash, k)
         }
+    }
+
+    #[inline]
+    fn prefetch(&self, hash: u64, _k: u32) {
+        prefetch_block(&self.bits, hash);
     }
 
     fn count_ones(&self) -> usize {
