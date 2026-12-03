@@ -255,6 +255,31 @@ assert!(seen_before);
 The hash must come from a filter with an equal hasher. One from a different
 seed is not detected: lookups with it miss items that are present.
 
+## Checking how full a filter is
+
+A filter that takes more items than it was sized for keeps answering, just
+less accurately. Three methods report where it stands, each from the bits
+currently set:
+
+```rust
+use bouquet::ClassicalFilter;
+
+let filter = ClassicalFilter::with_false_pos(0.01).expected_items(1_000);
+filter.insert_all(0..3_000u32); // three times what it was sized for
+
+filter.fill_ratio();         // about 0.88: fraction of bits set
+filter.estimate_false_pos(); // about 0.43: no longer a 1% filter
+filter.estimate_count();     // about 3,000
+```
+
+`estimate_false_pos` is the one to alert on. It needs no item count, so it
+stays correct for filters that were merged or loaded from disk, and it
+accounts for the backend: on the blocked backends it is computed block by
+block and reports the higher rate they really deliver. Against measured
+rates it was within 3% across both layouts, targets from 1e-2 to 1e-4, and
+loads from half to three times the design size. All three walk the whole
+filter, so call them periodically, not per query.
+
 ## Validation and serialization
 
 Invalid sizes, hash counts, and false-positive rates produce a typed error

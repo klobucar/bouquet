@@ -304,6 +304,53 @@ impl<B: Backend, S: BuildHasher> Filter<B, S> {
         self.backend.count_ones() >= self.backend.num_bits()
     }
 
+    /// Fraction of the filter's bits that are set, from `0.0` (empty) to
+    /// `1.0` (saturated).
+    ///
+    /// A filter sized by [`Filter::with_false_pos`] reaches its target
+    /// rate at about `0.5`; a ratio well above that means more items went
+    /// in than it was sized for. To know what that has done to accuracy,
+    /// ask [`Self::estimate_false_pos`] rather than reading it off this
+    /// number: on the blocked backends the same ratio corresponds to a
+    /// higher false-positive rate than on the flat ones.
+    pub fn fill_ratio(&self) -> f64 {
+        self.backend.count_ones() as f64 / self.backend.num_bits() as f64
+    }
+
+    /// Estimate the false-positive rate the filter has *right now*: the
+    /// probability that [`Self::contains`] answers `true` for an item that
+    /// was never inserted.
+    ///
+    /// Computed from the bits actually set, so it needs no item count and
+    /// stays right when a filter is over- or under-filled, merged with
+    /// [`Self::union_with`], or loaded from elsewhere. That makes it the
+    /// number to monitor in a long-lived filter:
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "std", feature = "classical"))] {
+    /// use bouquet::ClassicalFilter;
+    ///
+    /// let filter = ClassicalFilter::with_false_pos(0.01).expected_items(1_000);
+    /// assert_eq!(filter.estimate_false_pos(), 0.0);
+    ///
+    /// filter.insert_all(0..1_000u32);
+    /// assert!((0.005..0.02).contains(&filter.estimate_false_pos()));
+    ///
+    /// // Ten times the items it was sized for: no longer a 1% filter.
+    /// filter.insert_all(1_000..10_000u32);
+    /// assert!(filter.estimate_false_pos() > 0.9);
+    /// # }
+    /// ```
+    ///
+    /// The estimate accounts for the backend's layout. On the blocked
+    /// backends it is computed block by block, and so reports the rate
+    /// they really deliver, which is above the builder's target (see
+    /// [`backend::blocked`]). It walks the whole filter, like
+    /// [`Self::estimate_count`], so call it periodically, not per query.
+    pub fn estimate_false_pos(&self) -> f64 {
+        self.backend.estimate_false_pos(self.num_hashes)
+    }
+
     /// Estimate the number of distinct items inserted, from the popcount of
     /// the underlying bit vector. Accuracy degrades as the filter saturates.
     ///

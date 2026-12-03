@@ -184,6 +184,20 @@ pub trait Backend: Sized {
     /// Number of set bits across the whole filter.
     fn count_ones(&self) -> usize;
 
+    /// Probability that a `check_item` with `k` probes for an item that
+    /// was never inserted answers `true`, given the bits set right now.
+    ///
+    /// The default is the flat-layout formula: each probe is an
+    /// independent draw over the whole array, so the answer is the set
+    /// fraction to the power `k`. A backend whose probes are not spread
+    /// over the whole array must override it; the blocked backends do,
+    /// because there the fraction that matters is the one in the item's
+    /// own block, and blocks fill unevenly.
+    fn estimate_false_pos(&self, k: u32) -> f64 {
+        let fill = self.count_ones() as f64 / self.num_bits() as f64;
+        libm::pow(fill, k as f64)
+    }
+
     /// Reset every bit to zero. Takes `&mut self` so that "clear" is, by
     /// construction, not racy with concurrent `set_item` / `check_item`.
     fn clear(&mut self);

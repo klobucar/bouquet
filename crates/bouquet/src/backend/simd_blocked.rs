@@ -175,6 +175,10 @@ impl Backend for SimdBlocked {
         prefetch_block(&self.bits, hash);
     }
 
+    fn estimate_false_pos(&self, k: u32) -> f64 {
+        super::blocked::estimate_false_pos(&self.bits, k)
+    }
+
     fn count_ones(&self) -> usize {
         self.bits
             .iter()

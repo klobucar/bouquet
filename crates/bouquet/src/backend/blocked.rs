@@ -36,6 +36,10 @@
 //! Adding blocks does not help: per-block occupancy variance is independent
 //! of block count.
 //!
+//! [`crate::Filter::estimate_false_pos`] reports this higher rate for a
+//! live filter: on the blocked backends it averages over blocks instead of
+//! using the whole-filter fill ratio.
+//!
 //! We do not override `optimal_num_hashes`; the classical-derived `k` is
 //! near enough that the benchmark difference is negligible. Callers who
 //! need to hit an exact fp should over-size by the ratio above, and callers
@@ -380,6 +384,30 @@ pub(crate) fn check_probes(bits: &BlockWords, hash: u64, k: u32) -> bool {
     }
 }
 
+/// Blocked-layout false-positive estimate: the mean over blocks of
+/// `(set bits in the block / 512)^k`.
+///
+/// A query picks one block uniformly and draws `k` independent positions
+/// inside it, so its chance of a false positive is that block's set
+/// fraction to the power `k`, and the filter's rate is the average over
+/// blocks. This is exact for the bits as they stand. The flat formula
+/// (whole-filter fraction to the power `k`) is not: `x^k` is convex, so
+/// the fuller-than-average blocks add more than the emptier ones remove,
+/// and it underestimates, by the same multiple the module docs tabulate.
+pub(crate) fn estimate_false_pos(bits: &BlockWords, k: u32) -> f64 {
+    let k = effective_k(k) as f64;
+    let sum: f64 = bits
+        .as_chunks::<BLOCK_WORDS>()
+        .0
+        .iter()
+        .map(|block| {
+            let ones: u32 = block.iter().map(|w| w.get().count_ones()).sum();
+            libm::pow(ones as f64 / BLOCK_BITS as f64, k)
+        })
+        .sum();
+    sum / bits.num_blocks() as f64
+}
+
 impl Backend for Blocked {
     const LAYOUT: Layout = Layout::Blocked512;
 
@@ -424,6 +452,10 @@ impl Backend for Blocked {
     #[inline]
     fn prefetch(&self, hash: u64, _k: u32) {
         prefetch_block(&self.bits, hash);
+    }
+
+    fn estimate_false_pos(&self, k: u32) -> f64 {
+        estimate_false_pos(&self.bits, k)
     }
 
     fn count_ones(&self) -> usize {
