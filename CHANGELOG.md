@@ -6,6 +6,13 @@ versions may break.
 
 ## [Unreleased]
 
+### Added
+
+- `Filter::hash_of`, `Filter::insert_hash`, and `Filter::contains_hash`.
+  `hash_of` returns the hash `insert` and `contains` compute internally and
+  the other two accept it, so an item can be hashed once and then checked,
+  inserted, or tested against every filter that shares the hasher.
+
 ### Changed
 
 - `Blocked` and `SimdBlocked` allocate their bits 64-byte aligned. The

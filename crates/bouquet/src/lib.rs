@@ -189,8 +189,7 @@ impl<B: Backend, S: BuildHasher> Filter<B, S> {
     /// the backend: `Atomic` is `Sync`, `Classical` is not.
     #[inline]
     pub fn insert<T: Hash + ?Sized>(&self, item: &T) -> bool {
-        let h = self.hash_of(item);
-        self.backend.set_item(h, self.num_hashes)
+        self.insert_hash(self.hash_of(item))
     }
 
     /// Returns true if `item` is *probably* present. False positives are
@@ -198,8 +197,7 @@ impl<B: Backend, S: BuildHasher> Filter<B, S> {
     /// not.
     #[inline]
     pub fn contains<T: Hash + ?Sized>(&self, item: &T) -> bool {
-        let h = self.hash_of(item);
-        self.backend.check_item(h, self.num_hashes)
+        self.contains_hash(self.hash_of(item))
     }
 
     /// Insert every item of `items`. Returns how many were probably already
@@ -264,9 +262,55 @@ impl<B: Backend, S: BuildHasher> Filter<B, S> {
         }
     }
 
+    /// Hash `item` with this filter's hasher, without touching the filter.
+    ///
+    /// The result is what [`Self::insert`] and [`Self::contains`] compute
+    /// internally, so it can be handed to [`Self::insert_hash`] and
+    /// [`Self::contains_hash`] to hash an item once and use it several
+    /// times: check then insert, or query every filter in a group that
+    /// shares one hasher.
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "std", feature = "classical"))] {
+    /// use bouquet::ClassicalFilter;
+    ///
+    /// let build = || ClassicalFilter::with_false_pos(0.01).seed(7).expected_items(100);
+    /// let (today, yesterday) = (build(), build());
+    /// yesterday.insert("alice");
+    ///
+    /// // One hash, two filters.
+    /// let h = today.hash_of("alice");
+    /// assert!(!today.contains_hash(h));
+    /// assert!(yesterday.contains_hash(h));
+    /// # }
+    /// ```
     #[inline]
-    fn hash_of<T: Hash + ?Sized>(&self, item: &T) -> u64 {
+    pub fn hash_of<T: Hash + ?Sized>(&self, item: &T) -> u64 {
         self.hasher.hash_one(item)
+    }
+
+    /// [`Self::insert`] for an item that is already hashed.
+    ///
+    /// `hash` must come from [`Self::hash_of`] on this filter, or on one
+    /// with an equal hasher (the same seed, for the default hasher). A hash
+    /// from anywhere else is not an error the filter can detect: it sets
+    /// bits no later [`Self::contains`] call for the item will look at.
+    ///
+    /// Any `u64` is safe to pass. Values that are not well mixed (counters,
+    /// pointers, small integers) raise the false-positive rate, because the
+    /// probe positions are derived from the hash's bits directly.
+    #[inline]
+    pub fn insert_hash(&self, hash: u64) -> bool {
+        self.backend.set_item(hash, self.num_hashes)
+    }
+
+    /// [`Self::contains`] for an item that is already hashed. See
+    /// [`Self::insert_hash`] for where `hash` must come from; a hash from a
+    /// different hasher makes this answer `false` for items that are
+    /// present.
+    #[inline]
+    pub fn contains_hash(&self, hash: u64) -> bool {
+        self.backend.check_item(hash, self.num_hashes)
     }
 }
 

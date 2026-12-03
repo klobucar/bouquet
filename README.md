@@ -186,6 +186,30 @@ items alone. Both require the two filters to share a size, hash count, and
 hasher, and return `Error::Incompatible` otherwise. Filters built with the
 default random key never match, so give both the same `.seed(...)`.
 
+## Hashing an item once
+
+`hash_of` returns the hash `insert` and `contains` compute internally, and
+`insert_hash` / `contains_hash` take it back. Hashing is about half the
+cost of an operation on a filter that fits in cache, so this pays when one
+item meets a filter more than once, or meets several filters that share a
+hasher.
+
+```rust
+use bouquet::ClassicalFilter;
+
+let build = || ClassicalFilter::with_false_pos(0.01).seed(7).expected_items(1_000);
+let (today, yesterday) = (build(), build());
+yesterday.insert("alice");
+
+let h = today.hash_of("alice");
+let seen_before = today.contains_hash(h) || yesterday.contains_hash(h);
+today.insert_hash(h);
+assert!(seen_before);
+```
+
+The hash must come from a filter with an equal hasher. One from a different
+seed is not detected: lookups with it miss items that are present.
+
 ## Validation and serialization
 
 Invalid sizes, hash counts, and false-positive rates produce a typed error
