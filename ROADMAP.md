@@ -27,10 +27,11 @@ across the 8 words of the block.
 
 `SimdBlocked` had a NEON kernel until it was measured against the scalar
 `Blocked` loops with hashing taken out (Linux aarch64, 64-byte lines):
-lookups took 7.8 ns against 4.1 ns in cache and about 40 ns against 25 ns on
-a 128 MiB filter. Building the 512-bit mask costs a compare-and-select per
-probe for each of the 8 words, roughly 60 instructions per item where a
-scalar lookup issues 7 loads, so fewer lookups overlap their cache misses.
+lookups took 7.8 ns against 4.1 ns in cache and 47 ns against 27 ns on a
+128 MiB filter. Building the 512-bit mask does a compare-and-select against
+each of the 8 words for every probe (56 at `k = 7`) where a scalar lookup
+issues 7 loads. The likely cost, not yet confirmed with counters, is that
+fewer lookups fit in the out-of-order window to overlap their cache misses.
 An earlier fix that moved the mask out of stack memory and into registers
 narrowed the gap but did not close it. aarch64 now runs the scalar loops.
 
