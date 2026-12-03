@@ -6,6 +6,8 @@ versions may break.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-03
+
 ### Added
 
 - `Filter::hash_of`, `Filter::insert_hash`, and `Filter::contains_hash`.
