@@ -298,6 +298,15 @@ pub(crate) fn effective_k(k: u32) -> u32 {
     }
 }
 
+/// Start fetching the block `hash` selects. Blocks are 64-byte aligned, so
+/// this is the one line every probe for the item lands on.
+#[inline(always)]
+pub(crate) fn prefetch_block(bits: &BlockWords, hash: u64) {
+    let block = block_index(hash, bits.num_blocks());
+    // `wrapping_add` keeps this safe code: the address is only a hint.
+    super::prefetch_line(bits.as_ptr().wrapping_add(block * BLOCK_WORDS));
+}
+
 /// Set the `k` in-block probes for `hash`; the shared scalar insert loop.
 ///
 /// Used by [`Blocked`] and, on every target without a vector kernel, by
@@ -410,6 +419,11 @@ impl Backend for Blocked {
     #[inline]
     fn check_item(&self, hash: u64, k: u32) -> bool {
         check_probes(&self.bits, hash, k)
+    }
+
+    #[inline]
+    fn prefetch(&self, hash: u64, _k: u32) {
+        prefetch_block(&self.bits, hash);
     }
 
     fn count_ones(&self) -> usize {

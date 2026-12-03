@@ -13,8 +13,35 @@ versions may break.
   the other two accept it, so an item can be hashed once and then checked,
   inserted, or tested against every filter that shares the hasher.
 
+- `Filter::contains_many`, which tests every item of an iterator and yields
+  one `bool` per item. It hashes 32 items at a time and prefetches for all
+  of them before probing, so cache misses overlap. On a 114 MiB filter
+  (Linux aarch64) `Blocked` lookups went from about 40 to about 15 ns per
+  item and `Classical` from about 60 to about 45 ns.
+- `Backend::prefetch`, a provided method that does nothing by default.
+  Custom backends keep compiling and can implement it to benefit from the
+  batch calls.
+- A `batch` benchmark comparing the batch calls with one-item loops.
+- `FastHasher`, a seeded multiply-fold `BuildHasher` for callers who do
+  not need HashDoS resistance. On a 10K-item `Classical` filter with `u64`
+  keys (Linux aarch64) it took `insert` from 10.1 to 5.0 ns and `contains`
+  from 10.7 to 5.4 ns. It is opt-in through `.hasher(FastHasher::new())`;
+  `DefaultHasher` (SipHash-1-3) remains the default. Its output for a given
+  seed is frozen and platform-independent, so it is safe to persist, and it
+  implements `PartialEq` and serde so set operations and serialization
+  work. No new dependency.
+- A `hasher` benchmark comparing `DefaultHasher`, `FastHasher`, and
+  `foldhash`.
+
 ### Changed
 
+- `Filter::insert_all` and `Extend` use the same windowed prefetch as
+  `contains_many`. Results and return values are unchanged. On the 114 MiB
+  filter `Blocked` inserts went from about 47 to about 16 ns per item and
+  `Classical` from about 72 to about 48 ns; filters that fit in cache are
+  no slower.
+- Python: `contains_many` and `insert_many` go through the batch calls, so
+  they get the same speedup on large filters.
 - `Blocked` and `SimdBlocked` allocate their bits 64-byte aligned. The
   allocator only guaranteed 8-byte alignment (glibc returns 16 bytes past
   a 64-byte boundary), so every 512-bit block straddled two cache lines and

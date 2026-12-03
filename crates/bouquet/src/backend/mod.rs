@@ -167,6 +167,20 @@ pub trait Backend: Sized {
     /// finds a set bit.
     fn check_item(&self, hash: u64, k: u32) -> bool;
 
+    /// Hint that `hash` is about to be passed to [`Self::set_item`] or
+    /// [`Self::check_item`], so the backend can start fetching the cache
+    /// lines that call will touch.
+    ///
+    /// Purely advisory: it never changes the filter or any result, and the
+    /// default does nothing. The batch entry points
+    /// ([`crate::Filter::insert_all`], [`crate::Filter::contains_many`])
+    /// call it for a window of items before probing any of them, which is
+    /// what lets a filter larger than the cache overlap its misses.
+    #[inline]
+    fn prefetch(&self, hash: u64, k: u32) {
+        let _ = (hash, k);
+    }
+
     /// Number of set bits across the whole filter.
     fn count_ones(&self) -> usize;
 
@@ -244,6 +258,38 @@ where
     Ok(v)
 }
 
+/// Ask the CPU to start loading the cache line holding `*p`.
+///
+/// A hint, not an access: the prefetch instructions used here never fault,
+/// whatever the address, so this is safe to call with any pointer. A no-op
+/// on targets without a stable prefetch, and under Miri, which interprets
+/// neither form.
+#[inline(always)]
+pub(crate) fn prefetch_line<T>(p: *const T) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        // SAFETY: SSE is part of the x86_64 baseline, and PREFETCHT0 does
+        // not fault on any address.
+        #[allow(unused_unsafe)]
+        unsafe {
+            _mm_prefetch::<_MM_HINT_T0>(p.cast::<i8>())
+        };
+    }
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: PRFM is a hint that does not fault on any address; it reads
+    // no memory the program can observe and leaves flags and stack alone.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{p}]",
+            p = in(reg) p,
+            options(nostack, preserves_flags, readonly),
+        );
+    }
+    #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    let _ = p;
+}
+
 // ---------------------------------------------------------------------------
 // Index derivation, shared by every backend.
 // ---------------------------------------------------------------------------
@@ -266,6 +312,42 @@ where
 /// extra cache lines on absent lookups in a filter larger than the cache.
 #[cfg(any(feature = "classical", feature = "atomic"))]
 pub(crate) const CHECK_GROUP: u32 = 4;
+
+/// Probes a flat backend prefetches per item; see [`prefetch_flat`].
+///
+/// Each probe of a flat filter is its own cache line, so this is lines per
+/// item. Eight covers every probe up to `k = 8` (a 0.4% target). Measured
+/// on a 114 MiB filter at `k = 7`, prefetching all of them beat prefetching
+/// four for inserts and present lookups (about 46 against 62 ns per item)
+/// and cost about 5 ns on absent ones, which stop after the first group.
+#[cfg(any(feature = "classical", feature = "atomic"))]
+pub(crate) const PREFETCH_PROBES: u32 = 8;
+
+/// Smallest flat filter worth prefetching for: 2^25 bits, 4 MiB.
+///
+/// Below this the filter mostly sits in cache already, and deriving the
+/// probe positions a second time just to hint them made batch lookups on a
+/// 12 KiB filter 33 to 41% slower than one-at-a-time calls. The blocked
+/// backends have no such threshold: their hint is one multiply and one
+/// instruction.
+#[cfg(any(feature = "classical", feature = "atomic"))]
+pub(crate) const PREFETCH_MIN_BITS: usize = 1 << 25;
+
+/// Start fetching the lines the first [`PREFETCH_PROBES`] probes of `hash`
+/// land on, in a flat array of 64-bit words starting at `words`.
+#[cfg(any(feature = "classical", feature = "atomic"))]
+#[inline(always)]
+pub(crate) fn prefetch_flat<T>(words: *const T, num_bits: usize, hash: u64, k: u32) {
+    if num_bits < PREFETCH_MIN_BITS {
+        return;
+    }
+    let (h1, h2) = double_hash(hash);
+    for i in 0..k.min(PREFETCH_PROBES) {
+        let ix = nth_index(num_bits, h1, h2, i);
+        // `wrapping_add` keeps this safe code: the address is only a hint.
+        prefetch_line(words.wrapping_add(ix >> 6));
+    }
+}
 
 /// Compute the `(h1, h2)` pair used by double-hashing.
 ///

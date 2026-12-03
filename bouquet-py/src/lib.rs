@@ -371,9 +371,9 @@ impl ClassicalFilter {
     /// Bulk membership test. Returns one `bool` per item, in order.
     fn contains_many(&self, items: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
         let items = extract_items("contains_many", items)?;
-        Ok(items
-            .iter()
-            .map(|item| self.inner.contains(item.as_bytes()))
+        Ok(self
+            .inner
+            .contains_many(items.iter().map(BytesOrStr::as_bytes))
             .collect())
     }
 
@@ -510,9 +510,8 @@ impl AtomicFilter {
     fn contains_many(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
         let items = extract_items("contains_many", items)?;
         Ok(py.detach(|| {
-            items
-                .iter()
-                .map(|item| self.inner.contains(item.as_bytes()))
+            self.inner
+                .contains_many(items.iter().map(BytesOrStr::as_bytes))
                 .collect()
         }))
     }
@@ -643,9 +642,9 @@ impl BlockedFilter {
     /// Bulk membership test. Returns one `bool` per item, in order.
     fn contains_many(&self, items: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
         let items = extract_items("contains_many", items)?;
-        Ok(items
-            .iter()
-            .map(|item| self.inner.contains(item.as_bytes()))
+        Ok(self
+            .inner
+            .contains_many(items.iter().map(BytesOrStr::as_bytes))
             .collect())
     }
 

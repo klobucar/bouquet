@@ -52,7 +52,7 @@ pub use backend::Blocked;
 pub use backend::Classical;
 #[cfg(feature = "simd")]
 pub use backend::SimdBlocked;
-pub use hasher::DefaultHasher;
+pub use hasher::{DefaultHasher, FastHash, FastHasher};
 
 use math::{MAX_HASHES, MIN_BITS};
 
@@ -219,7 +219,73 @@ impl<B: Backend, S: BuildHasher> Filter<B, S> {
         I: IntoIterator,
         I::Item: Hash,
     {
-        items.into_iter().filter(|item| self.insert(item)).count()
+        let mut items = items.into_iter();
+        let mut hashes = [0u64; BATCH];
+        let mut already_present = 0;
+        loop {
+            let n = self.hash_window(&mut items, &mut hashes);
+            for &h in &hashes[..n] {
+                already_present += usize::from(self.insert_hash(h));
+            }
+            if n < BATCH {
+                return already_present;
+            }
+        }
+    }
+
+    /// Test every item of `items`, yielding one `bool` per item in order:
+    /// what [`Self::contains`] would return for it.
+    ///
+    /// Faster than calling `contains` in a loop on a filter larger than
+    /// the CPU cache. Items are hashed a window at a time and the memory
+    /// each one needs is requested before any is tested, so the cache
+    /// misses overlap instead of queueing behind one another.
+    ///
+    /// The returned iterator reads ahead: it pulls up to 32 items from
+    /// `items` before yielding the first answer. That only matters if
+    /// `items` has side effects.
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "std", feature = "classical"))] {
+    /// use bouquet::ClassicalFilter;
+    ///
+    /// let filter = ClassicalFilter::with_false_pos(0.01).expected_items(100);
+    /// filter.insert_all(["a", "b"]);
+    /// let found: Vec<bool> = filter.contains_many(["a", "x", "b"]).collect();
+    /// assert_eq!(found, [true, false, true]);
+    /// # }
+    /// ```
+    pub fn contains_many<I>(&self, items: I) -> ContainsMany<'_, B, S, I::IntoIter>
+    where
+        I: IntoIterator,
+        I::Item: Hash,
+    {
+        ContainsMany {
+            filter: self,
+            items: items.into_iter(),
+            answers: [false; BATCH],
+            next: 0,
+            len: 0,
+        }
+    }
+
+    /// Hash up to [`BATCH`] items into `hashes`, prefetching for each, and
+    /// return how many were taken. Fewer than `BATCH` means `items` ran
+    /// out.
+    #[inline]
+    fn hash_window<I>(&self, items: &mut I, hashes: &mut [u64; BATCH]) -> usize
+    where
+        I: Iterator,
+        I::Item: Hash,
+    {
+        let mut n = 0;
+        for (slot, item) in hashes.iter_mut().zip(items) {
+            let h = self.hash_of(&item);
+            self.backend.prefetch(h, self.num_hashes);
+            *slot = h;
+            n += 1;
+        }
+        n
     }
 
     /// Reset every bit to zero. Takes `&mut self`, so concurrent inserts
@@ -373,13 +439,64 @@ impl<B: Backend, S: BuildHasher + PartialEq> Filter<B, S> {
     }
 }
 
+/// Items hashed and prefetched ahead of the probe loop by the batch entry
+/// points. Large enough that the first item's cache lines have arrived by
+/// the time the window has been hashed, small enough that the hashes stay
+/// in a quarter of a kilobyte of stack.
+const BATCH: usize = 32;
+
+/// Iterator returned by [`Filter::contains_many`].
+#[derive(Clone, Debug)]
+pub struct ContainsMany<'a, B: Backend, S: BuildHasher, I> {
+    filter: &'a Filter<B, S>,
+    items: I,
+    answers: [bool; BATCH],
+    next: usize,
+    len: usize,
+}
+
+impl<B, S, I> Iterator for ContainsMany<'_, B, S, I>
+where
+    B: Backend,
+    S: BuildHasher,
+    I: Iterator,
+    I::Item: Hash,
+{
+    type Item = bool;
+
+    #[inline]
+    fn next(&mut self) -> Option<bool> {
+        if self.next == self.len {
+            let mut hashes = [0u64; BATCH];
+            self.len = self.filter.hash_window(&mut self.items, &mut hashes);
+            self.next = 0;
+            if self.len == 0 {
+                return None;
+            }
+            for (answer, &h) in self.answers.iter_mut().zip(&hashes[..self.len]) {
+                *answer = self.filter.contains_hash(h);
+            }
+        }
+        let answer = self.answers[self.next];
+        self.next += 1;
+        Some(answer)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let buffered = self.len - self.next;
+        let (lo, hi) = self.items.size_hint();
+        (
+            lo.saturating_add(buffered),
+            hi.and_then(|hi| hi.checked_add(buffered)),
+        )
+    }
+}
+
 /// Insert every item the iterator yields. Equivalent to
 /// [`Filter::insert_all`] with the duplicate count discarded.
 impl<B: Backend, S: BuildHasher, T: Hash> Extend<T> for Filter<B, S> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        for item in iter {
-            self.insert(&item);
-        }
+        self.insert_all(iter);
     }
 }
 
