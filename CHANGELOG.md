@@ -58,6 +58,9 @@ versions may break.
 
 ### Changed
 
+- Python: `bouquet-bloom` requires Python 3.12 or later (it was 3.11). One
+  ABI3 wheel (`abi3-py312`) covers every CPython 3.12+. Python 3.11 users
+  stay on 0.2.0.
 - `Filter::insert_all` and `Extend` use the same windowed prefetch as
   `contains_many`. Results and return values are unchanged. On the 114 MiB
   filter `Blocked` inserts went from about 47 to about 16 ns per item and
